@@ -40,10 +40,11 @@ tasks:
       - "Approved by user and marked Done."
 
   - id: ARCH-08-02
-    state: Refinement
+    state: In Review
     title: Enforce adapter contracts with static type checking
     description: Configure a Python static type checker as a development dependency and run it locally and in CI. Check the ecosystem-neutral protocols and their adapter assignments, including the existing PyPI inventory adapter, so incompatible method signatures fail the check. Document the command and verify that a compatible adapter passes and an incompatible adapter fails.
-    llm-comments: []
+    llm-comments:
+      - "Configured mypy for source checking and GitHub Actions, documented the local command, and added checks for compatible and incompatible inventory adapters. Validation: mypy passed, 37 tests passed, Ruff lint and Python formatting checks passed."
 
   - id: ARCH-03-02
     state: Refinement

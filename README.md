@@ -70,9 +70,13 @@ production-relevant scope.
 
 ## Checks
 
-Run the test suite and lint checks from the repository root:
+Run the test suite, static type checker, and lint checks from the repository root:
 
 ```sh
 python -m pytest
+python -m mypy
 python -m ruff check .
 ```
+
+Mypy checks the ecosystem-neutral adapter protocols and their typed assignments;
+the same check runs in CI.
