@@ -23,6 +23,24 @@ For macOS or Linux, activate the environment with:
 source .venv/bin/activate
 ```
 
+## Configuration
+
+Settings are validated from `REACHGATE_`-prefixed environment variables. A secret
+manager can inject credentials into the environment; never commit tokens or put
+them in prompts or logs.
+
+| Setting | Default | Description |
+|---|---:|---|
+| `REACHGATE_EPSS_THRESHOLD` | `0.1` | Initial cohort threshold; tune per repository policy. |
+| `REACHGATE_STRICT_UNKNOWN_EVIDENCE` | `false` | Warn on unknown evidence by default; set true for strict handling. |
+| `REACHGATE_MAJOR_VERSION_POLICY` | `warn` | Action for major-version changes: `warn` or `block`. |
+| `REACHGATE_TEST_FAILURE_POLICY` | `block` | Action when regression tests fail: `warn` or `block`. |
+| `REACHGATE_PROVIDER_TIMEOUT_SECONDS` | `10` | Per-request timeout, from greater than 0 through 120 seconds. |
+| `REACHGATE_CACHE_TTL_SECONDS` | `3600` | Evidence cache lifetime, from 0 through 86400 seconds. |
+| `REACHGATE_TEST_TIMEOUT_SECONDS` | `600` | Candidate test limit, from 1 through 3600 seconds. |
+| `REACHGATE_NVD_API_KEY` | unset | Optional NVD API credential. |
+| `REACHGATE_GITHUB_TOKEN` | unset | Optional GitHub integration credential. |
+
 ## Checks
 
 Run the test suite and lint checks from the repository root:

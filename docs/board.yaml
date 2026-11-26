@@ -22,10 +22,11 @@ tasks:
       - "Added Pydantic domain contracts for dependency, provenance, source status, advisory/risk evidence, reachability, candidate fixes, findings, runs, and gate decisions. Validation: editable install, 9 tests passed, Ruff passed, and KEV date parsing passed."
       - "Approved by user and marked Done."
   - id: ARCH-02-01
-    state: Refinement
+    state: In Review
     title: Add validated runtime and policy configuration
     description: Define typed configuration for provider credentials, cache and timeouts, EPSS threshold, unknown-evidence strictness, major-version policy, and test policy. Load secrets from environment or a secret provider, document safe defaults, and test invalid or missing configuration.
-    llm-comments: []
+    llm-comments:
+      - "Added REACHGATE_-prefixed validated settings for provider credentials, timeouts, cache, EPSS, unknown evidence, major-version policy, and test policy. Assumption: 0.1 is an initial cohort EPSS threshold; external secret managers inject environment variables. Validation: editable install, 16 tests passed, Ruff passed."
   - id: ARCH-03-01
     state: Refinement
     title: Inventory supported Python dependencies
