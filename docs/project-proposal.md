@@ -9,10 +9,10 @@ Automated dependency bots like Renovate and Dependabot generate asynchronous ver
 Agents fetch data dynamically via custom tools and Model Context Protocol (MCP) servers at runtime rather than relying on static prompt context:
 
 * **Exploit & Advisory Intelligence Agent (CrewAI):** Calls live API tools for **OSV.dev** (package advisories and fixed version ranges), **NVD 2.0** (CVSS metadata), **FIRST EPSS**, and **CISA KEV** to rank vulnerabilities by real-world exploitation probability rather than CVSS alone.
-* **Codebase & Call-Graph Reachability Agent (CrewAI):** Uses a **Git/GitHub MCP server** and static analysis tools to inspect dependency trees and verify whether vulnerable modules or functions are actually invoked in production paths versus dormant or dev-only code.
+* **Codebase & Call-Graph Reachability Agent (CrewAI):** Calls a read-only **Git/GitHub MCP server** and static-analysis tools to inspect dependency trees and investigate calls in production versus test/development paths. Inconclusive or unsupported analysis is unknown, not proof of safety.
 * **Patch Verification & Build-Gate Agent (CrewAI):**
-  * *Async Triage Mode:* Evaluates open vulnerabilities, applies candidate version bumps in an isolated test environment, and prepares structured remediation PRs.
-  * *CI/CD Build Mode:* Runs on PR builds, accepts optional developer-provided fix versions, verifies advisory resolution and test health, and emits a deterministic `PASS / WARN / BLOCK` build result.
+  * *Async Triage Mode:* Evaluates open vulnerabilities and coordinates isolated candidate testing and structured remediation proposals. A separate integration creates PRs after human approval.
+  * *CI/CD Build Mode:* Runs on PR builds and gathers evidence for optional developer-provided fixes. Deterministic Python checks validate versions and emit the `PASS / WARN / BLOCK` result.
 
 ## Deterministic Guardrails & HITL Governance
 * **Semver & Advisory Provenance Gate:** Deterministic Python logic verifies that any proposed or developer-supplied target version exists in the package registry, strictly exceeds the installed version, and satisfies the advisory's fixed range—preventing hallucinated upgrades.

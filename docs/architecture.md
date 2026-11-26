@@ -2,9 +2,17 @@
 
 ## 1. Purpose and scope
 
-ReachGate is a defensive dependency-triage system with two entry points: asynchronous backlog triage and an inline CI/CD gate. It combines advisory and exploitation intelligence with repository reachability evidence, then applies deterministic remediation and policy checks. AI agents gather and summarize evidence; they do not decide whether a build passes or authorize changes.
+ReachGate is a defensive dependency-triage system with two entry points: asynchronous backlog triage and an inline CI/CD gate. It combines advisory and exploitation intelligence with repository reachability evidence, then applies deterministic remediation and policy checks.
 
-This architecture elaborates the [project proposal](./project-proposal.md). The initial release should prioritize a trustworthy CI gate and auditable findings before enabling automated remediation.
+This architecture elaborates the [project proposal](./project-proposal.md) and [agentic MVP decision](./agentic-mvp-decision.md). The initial release should prioritize a trustworthy CI gate and auditable findings before enabling automated remediation.
+
+### Cohort MVP: CrewAI-led workflow
+
+CrewAI agents lead evidence gathering and investigation by invoking bounded tools and MCP integrations. They inspect dependencies, request intelligence, investigate reachability, and explain findings. Existing Python inventory and OSV components are reusable tools, not replacements for the agents. Python retains deterministic version validation and final gate policy.
+
+### Later: Python-led workflow
+
+Move orchestration and evidence collection into Python, reusing the tools and structured contracts. CrewAI becomes optional and assistive for investigation and explanations. This is future work, not a second workflow required for the cohort MVP.
 
 ## 2. Design principles
 
@@ -20,37 +28,41 @@ This architecture elaborates the [project proposal](./project-proposal.md). The 
 ```text
  GitHub Actions / Triage Console
                |
-        Application API
-     (CI and async use cases)
-        /             \
- Evidence services   Deterministic policy
-   |      |    |         |
- OSV    NVD  EPSS/KEV  Version + reachability
-        |                 |
-        +---- Finding / Decision ----+
-                                     |
-                       Audit store and telemetry
-                                     |
-                     Streamlit review and approval
-                                     |
-                    Human-approved GitHub PR action
+        Application API (CI and async)
+               |
+         CrewAI workflow
+          /            \
+ Intelligence tools   Repository and analysis tools
+ OSV/NVD/EPSS/KEV     Git/GitHub MCP + static analysis
+          \            /
+        Validated evidence
+               |
+   Deterministic version and policy checks
+               |
+        Finding / Decision
+               |
+   Audit, review, and human-approved PR action
 ```
 
 ### Application/API layer
 
-Provides separate use cases for CI evaluation and asynchronous triage. It validates inputs, coordinates evidence collection and analysis, invokes policy evaluation, and returns a versioned result schema. The same policy implementation is used by both modes; only their inputs and permitted follow-up actions differ.
+Provides separate use cases for CI evaluation and asynchronous triage. It validates inputs, runs the CrewAI workflow, validates its evidence, invokes policy evaluation, and returns a versioned result schema. The same policy implementation is used by both modes; only their inputs and permitted follow-up actions differ. Required evidence sources are defined outside agent prompts so omitted calls are reported as incomplete.
 
-### Intelligence adapters
+### CrewAI tools and MCP integrations
 
-Typed adapters query OSV.dev for affected and fixed version information, NVD 2.0 for CVSS metadata, FIRST EPSS for exploitation probability, and CISA KEV for known exploitation status. Each adapter normalizes responses into internal evidence records while preserving upstream identifiers, source URLs, retrieval timestamps, and errors. Cache by ecosystem, package, version, and advisory where appropriate; expose cache age and refresh failures.
+Expose dependency inventory, OSV.dev, NVD 2.0, FIRST EPSS, CISA KEV, registry lookup, repository inspection, and static analysis as approved tools for agents. Reuse the existing inventory and OSV adapters and prefer suitable existing tools or MCP servers for other capabilities. Connect a read-only Git/GitHub MCP server for repository inspection; select and verify its capabilities during implementation rather than assuming a particular server is available. If no suitable integration exists, use a small typed tool wrapper; create a custom MCP server only if it provides a clear benefit over a direct tool.
+
+Normalize tool results into validated evidence records with upstream identifiers, source URLs, retrieval timestamps, and errors. Cache by ecosystem, package, version, and advisory where appropriate; expose cache age and refresh failures. Keep underlying tools and contracts usable independently of CrewAI for the later transition.
 
 ### Repository and reachability analysis
 
-An analysis service obtains the commit and dependency graph using GitHub APIs or a Git/GitHub MCP server with read-only credentials. Language-specific analyzers (initially Python AST and supported Tree-sitter grammars) map vulnerable packages or symbols to statically observed call sites and execution contexts. Results include commit, analyzer/version, paths or symbols, scope, and confidence. Unsupported languages, dynamic dispatch, reflection, generated code, and incomplete dependency graphs produce an explicit `unknown` result rather than `unreachable`.
+The CrewAI reachability agent invokes read-only repository tools and a suitable static-analysis tool to inspect the requested commit, dependency graph, imports, and call sites in production versus test/development paths. Prefer an existing analyzer that meets the contract; implement only missing functionality. Python is the initial supported ecosystem; the chosen analyzer and its coverage must be verified.
+
+Results include commit, analyzer/version, paths or symbols, scope, and confidence. Only a trusted analyzer's complete supported scoped analysis can establish `not_found_in_scope`; agent inference or absence of discovered calls alone cannot. Unsupported languages, dynamic dispatch, reflection, generated code, incomplete graphs, and tool failures produce `unknown`.
 
 ### Agent orchestration
 
-CrewAI agents may coordinate evidence retrieval, explain findings, and propose candidate versions or investigation steps. Agent output is structured and schema-validated. Agents cannot set the final gate status, override version checks, access secrets, execute arbitrary commands, or create/merge pull requests. Tool inputs and outputs are bounded, logged, and treated as untrusted data.
+CrewAI agents coordinate tool calls for intelligence and reachability in both CI and triage, explain findings, and may propose candidate versions or investigation steps. Tool evidence and agent outputs are structured and schema-validated; policy uses validated evidence rather than unsupported agent assertions. Agents cannot set the final gate status, override version checks, access secrets, execute arbitrary commands, or create/merge pull requests. Tool credentials are handled outside prompts; inputs and outputs are bounded, logged, and treated as untrusted data.
 
 ### Deterministic policy and version validation
 
@@ -66,7 +78,7 @@ Streamlit presents prioritized findings, evidence provenance, reachability scope
 
 1. A GitHub Actions job invokes ReachGate for the pull-request commit and supplies repository identity, commit SHA, dependency manifests/lockfiles, and optional developer-proposed fixes.
 2. ReachGate validates the request and identifies direct and transitive dependencies from supported lockfiles.
-3. Intelligence adapters collect advisory, CVSS, EPSS, and KEV evidence; repository analysis evaluates reachability for the target commit.
+3. CrewAI invokes intelligence, repository, and static-analysis tools to gather advisory, CVSS, EPSS, KEV, and scoped reachability evidence for the target commit. Missing, failed, or inconclusive calls are reported as incomplete or unknown.
 4. The deterministic version gate validates any proposed target against the registry and advisory fixed range.
 5. The policy engine emits `PASS`, `WARN`, or `BLOCK`, with per-finding reasons and an evidence-completeness indicator. CI translates the result to the configured check conclusion and retains the detailed report as an artifact.
 6. CI mode does not create branches, push commits, or open PRs.
@@ -86,7 +98,7 @@ Thresholds and strictness belong in version-controlled repository policy, not ag
 
 ### Asynchronous triage and remediation
 
-1. A scheduled or manually initiated run inventories open findings for selected repositories and ranks them using the same evidence and policy components as CI.
+1. A scheduled or manually initiated CrewAI workflow gathers evidence for selected repositories and ranks findings using the same tools and policy components as CI.
 2. The system proposes only registry-verified versions satisfying the advisory range.
 3. For each candidate, a disposable runner applies the change and runs the repository's configured tests. The runner receives no production secrets, uses resource/time limits, and has network access disabled after dependencies are provisioned where feasible.
 4. The console displays evidence, diff, and test results. A human explicitly approves PR creation; approval is scoped to the repository, commit/base, and proposed diff.
@@ -110,7 +122,7 @@ Keep raw upstream payloads only as needed for audit/debugging, with retention li
 - **GitHub Actions:** ephemeral CI caller; provide only the read permissions and short-lived identity needed for the target repository. Do not expose write tokens to PR-controlled code.
 - **ReachGate service:** stateless API and workers; authenticate callers, enforce repository authorization, validate payload sizes, and rate-limit external requests.
 - **Analysis/test runner:** isolated disposable container or VM with CPU, memory, process, and wall-clock limits. Do not mount host credentials or Docker sockets. Treat repository files and package build scripts as untrusted.
-- **External APIs and MCP:** outbound allowlist where practical; timeouts, bounded retries, response-size limits, and explicit source errors. MCP repository tools are read-only during analysis.
+- **External APIs and MCP:** use approved servers and expose only necessary tools, with outbound allowlisting where practical, timeouts, bounded retries, response-size limits, and explicit source errors. Scope repository tools to the authorized repository and commit and keep them read-only during analysis. Treat repository content and tool responses as untrusted, not instructions.
 - **Secrets and data:** use a managed secret store for API credentials; never place tokens in prompts, traces, CI artifacts, or logs. Minimize and redact source snippets and paths in telemetry.
 - **Human actions:** separate read/analyze permissions from PR-write permissions. Require an authenticated approver, capture the exact approved diff, and prevent approval replay against a different base or proposal.
 
@@ -118,7 +130,7 @@ Keep raw upstream payloads only as needed for audit/debugging, with retention li
 
 Record a correlation ID per run and structured events for evidence retrieval, analyzer completion, policy evaluation, test execution, and human decisions. Track API latency/error rate, cache age, analysis duration, gate outcomes, unknown reachability rate, and remediation test outcomes. Logs and traces must avoid credentials and unnecessary source content.
 
-Each decision should be reproducible from the recorded commit, normalized evidence snapshot, analyzer version, and policy version. When a provider is unavailable, return a visible incomplete-evidence result and apply the configured degraded-mode policy. Never silently omit a failed source from a result presented as complete.
+Each policy decision should be reproducible from the recorded commit, normalized evidence snapshot, analyzer version, and policy version; agent investigation itself may not be reproducible. When an agent or provider is unavailable, return a visible incomplete-evidence result and apply the configured degraded-mode policy. Never silently omit a required or failed source from a result presented as complete.
 
 ## 8. Suggested source layout
 
@@ -127,8 +139,8 @@ src/reachgate/
   api/             # CI and triage request/response contracts
   application/     # CI evaluation and async triage use cases
   domain/          # Findings, evidence, decisions, policy interfaces
-  intelligence/    # OSV, NVD, EPSS, KEV, and registry adapters
-  analysis/        # Dependency parsing and language-specific reachability
+  intelligence/    # Intelligence and registry adapters where needed
+  analysis/        # Dependency inventory and reachability tool adapters
   policy/          # Deterministic version and build-gate rules
   agents/          # CrewAI orchestration and validated tool wrappers
   integrations/    # GitHub/MCP, CI, audit, and telemetry adapters
@@ -145,12 +157,12 @@ The ecosystem-neutral contracts in `reachgate.domain.ports` define dependency in
 ## 9. Delivery sequence
 
 1. Define finding/decision schemas, policy configuration, and deterministic policy tests.
-2. Implement lockfile inventory and OSV integration with provenance and failure handling.
-3. Add CI evaluation with stable `PASS / WARN / BLOCK` output and GitHub Actions integration.
-4. Add EPSS, KEV, and NVD evidence; add reachability analyzers for explicitly supported languages.
+2. Reuse dependency inventory and OSV integration as tools; select and connect suitable MCP and intelligence integrations.
+3. Add CrewAI orchestration and repository and reachability tools with explicit scope and failure handling.
+4. Add CI evaluation with stable `PASS / WARN / BLOCK` output and GitHub Actions integration.
 5. Add asynchronous triage, isolated candidate testing, and the human approval console.
 6. Enable approved PR creation with scoped credentials, audit coverage, and operational monitoring.
 
-Each stage should preserve a usable gate even when agent orchestration is disabled.
+For the MVP, agent or tool failures must produce an explicit incomplete result and follow the configured unknown-evidence policy. A Python-led workflow that operates without CrewAI is a later goal.
 
 This delivery sequence targets the cohort MVP. Production deployment and operational readiness are deferred; see [Production Hardening](./production-hardening.md).
