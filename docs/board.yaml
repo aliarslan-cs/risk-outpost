@@ -14,11 +14,12 @@ tasks:
     llm-comments:
       - "Created the installable package, development tooling configuration, smoke test, and setup instructions. Validation passed: editable install, pytest (1 passed), Ruff, package metadata check, and git diff --check."
   - id: ARCH-05-01
-    state: In Review
+    state: Done
     title: Define validated domain contracts
     description: Add Pydantic models for dependency inventory, advisory evidence, reachability evidence, candidate fixes, findings, run metadata, and PASS/WARN/BLOCK decisions. Validate required provenance and represent missing evidence explicitly; cover valid and invalid inputs with unit tests.
     llm-comments:
       - "Added Pydantic domain contracts for dependency, provenance, source status, advisory/risk evidence, reachability, candidate fixes, findings, runs, and gate decisions. Validation: editable install, 9 tests passed, Ruff passed, and KEV date parsing passed."
+      - "Approved by user and marked Done."
   - id: ARCH-02-01
     state: Refinement
     title: Add validated runtime and policy configuration
