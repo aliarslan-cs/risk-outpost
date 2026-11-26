@@ -48,6 +48,22 @@ file is git-ignored; never commit tokens or put them in prompts or logs.
 | `REACHGATE_NVD_API_KEY` | unset | Optional NVD API credential. |
 | `REACHGATE_GITHUB_TOKEN` | unset | Optional GitHub integration credential. |
 
+## Dependency inventory
+
+`reachgate.analysis.inventory.inventory_dependencies(path)` accepts a
+`pyproject.toml`, `requirements.txt`, `uv.lock`, or `poetry.lock` path. Lockfiles
+use the adjacent `pyproject.toml` to identify direct dependencies and traverse
+their dependency graph. Standalone manifests must use exact `==` pins; they
+cannot identify transitive dependencies. Requirements-file entries are treated
+as direct with unknown scope because that format does not encode either fact.
+
+The inventory is conservative: environment markers, requested extras, non-PyPI
+sources, included requirements, multiple locked versions, and unsupported
+lockfile declarations raise `InventoryError` instead of silently omitting
+dependencies. Lockfile results represent declared groups, not a particular
+installed environment; a package used by multiple scopes is assigned its most
+production-relevant scope.
+
 ## Checks
 
 Run the test suite and lint checks from the repository root:

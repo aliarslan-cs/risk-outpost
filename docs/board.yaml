@@ -32,10 +32,11 @@ tasks:
       - "Approved by user after dotenv support; validation passed with 19 tests and Ruff."
 
   - id: ARCH-03-01
-    state: Todo
+    state: In Review
     title: Inventory supported Python dependencies
     description: Implement parsers for pyproject.toml, requirements.txt, uv.lock, and poetry.lock that normalize package name, ecosystem, version, dependency scope, and direct/transitive status. Add fixtures for each format and surface malformed or unsupported inputs as explicit errors.
-    llm-comments: []
+    llm-comments:
+      - "Implemented conservative Python dependency inventory for pinned manifests and supported uv/Poetry lock graphs. Assumptions: requirements.txt entries are direct with unknown scope; lockfile traversal inventories declared groups, not a specific installed environment. Unsupported conditional, sourced, ambiguous, or unresolved inputs raise InventoryError. Validation: editable install, 30 tests passed, Ruff and formatting checks passed."
 
   - id: ARCH-03-02
     state: Refinement
