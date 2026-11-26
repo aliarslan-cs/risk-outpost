@@ -14,6 +14,7 @@ tasks:
     llm-comments:
       - "Created the installable package, development tooling configuration, smoke test, and setup instructions. Validation passed: editable install, pytest (1 passed), Ruff, package metadata check, and git diff --check."
       - "Approved by user and marked Done."
+
   - id: ARCH-05-01
     state: Done
     title: Define validated domain contracts
@@ -21,142 +22,170 @@ tasks:
     llm-comments:
       - "Added Pydantic domain contracts for dependency, provenance, source status, advisory/risk evidence, reachability, candidate fixes, findings, runs, and gate decisions. Validation: editable install, 9 tests passed, Ruff passed, and KEV date parsing passed."
       - "Approved by user and marked Done."
+  
   - id: ARCH-02-01
     state: In Review
     title: Add validated runtime and policy configuration
     description: Define typed configuration for provider credentials, cache and timeouts, EPSS threshold, unknown-evidence strictness, major-version policy, and test policy. Load secrets from environment or a secret provider, document safe defaults, and test invalid or missing configuration.
     llm-comments:
       - "Added REACHGATE_-prefixed validated settings for provider credentials, timeouts, cache, EPSS, unknown evidence, major-version policy, and test policy. Assumption: 0.1 is an initial cohort EPSS threshold; external secret managers inject environment variables. Validation: editable install, 16 tests passed, Ruff passed."
+
   - id: ARCH-03-01
     state: Refinement
     title: Inventory supported Python dependencies
     description: Implement parsers for pyproject.toml, requirements.txt, uv.lock, and poetry.lock that normalize package name, ecosystem, version, dependency scope, and direct/transitive status. Add fixtures for each format and surface malformed or unsupported inputs as explicit errors.
     llm-comments: []
+
   - id: ARCH-03-02
     state: Refinement
     title: Integrate OSV advisory data
     description: Implement a typed OSV.dev adapter that queries advisories for normalized dependencies and returns affected/fixed ranges, identifiers, source URLs, and retrieval time. Cover successful, empty, malformed, timed-out, and unavailable responses with tests.
     llm-comments: []
+
   - id: ARCH-03-03
     state: Refinement
     title: Integrate NVD CVSS metadata
     description: Implement a typed NVD 2.0 adapter that enriches matching findings with CVSS data and source provenance. Handle pagination, rate limits, absent matches, and provider errors explicitly and add mocked contract tests.
     llm-comments: []
+
   - id: ARCH-03-04
     state: Refinement
     title: Integrate FIRST EPSS scores
     description: Implement a typed FIRST EPSS adapter that adds the score and retrieval date for each CVE. Validate response data and test missing CVEs, malformed responses, timeouts, and provider failures.
     llm-comments: []
+
   - id: ARCH-03-05
     state: Refinement
     title: Integrate the CISA KEV feed
     description: Implement a typed CISA KEV feed adapter that marks matching CVEs and records feed provenance and retrieval time. Test matches, non-matches, stale or invalid feed data, and refresh failures.
     llm-comments: []
+
   - id: ARCH-03-06
     state: Refinement
     title: Add intelligence caching and failure reporting
     description: Cache provider results with configurable expiry and expose source status, cache age, and retrieval errors on each run. Test cache hits, expiry, refresh failures, and ensure failed sources cannot produce a complete-evidence result.
     llm-comments: []
+
   - id: ARCH-03-07
     state: Refinement
     title: Verify PyPI package versions
     description: Implement a PyPI registry adapter for package existence and available versions, with bounded timeouts and explicit errors. Add tests for existing and missing packages, malformed responses, and registry unavailability.
     llm-comments: []
+
   - id: ARCH-03-08
     state: Refinement
     title: Add read-only repository access
     description: Implement a repository-source interface for the checked-out CI workspace and a read-only GitHub/MCP adapter for remote repository and commit inspection. Restrict tools to the requested repository and commit; test authorization failures and verify analysis has no write operations.
     llm-comments: []
+
   - id: ARCH-03-09
     state: Refinement
     title: Analyze Python dependency reachability
     description: Implement a conservative Python AST analyzer that records dependency imports and statically observed calls in production versus test/development paths. Return reachable, not_found_in_scope, or unknown with file/symbol evidence and analyzer scope; test dynamic imports and unsupported cases resolve to unknown, never silently unreachable.
     llm-comments: []
+
   - id: ARCH-05-02
     state: Refinement
     title: Validate candidate versions against advisories
     description: Use PyPI and Python packaging version semantics to verify a proposed version exists, is strictly newer than the installed version, and is outside affected ranges while satisfying an advisory fixed range. Reject ambiguous or unavailable evidence and cover boundary versions with unit tests.
     llm-comments: []
+
   - id: ARCH-05-03
     state: Refinement
     title: Implement deterministic gate policy
     description: Implement policy code independent of CrewAI that maps reachability, KEV, EPSS, advisory, fix, regression, and evidence-completeness inputs to PASS/WARN/BLOCK with stable reason codes. Test KEV and above-threshold reachable findings block, verified non-reachable findings warn, and configured unknown-evidence behavior is honored.
     llm-comments: []
+
   - id: ARCH-04-01
     state: Refinement
     title: Implement the CI evaluation use case
     description: Compose dependency inventory, intelligence, reachability, version validation, and deterministic policy for a supplied repository commit. Return the versioned decision contract and per-source completeness; add unit tests using fake adapters without network access.
     llm-comments: []
+
   - id: ARCH-04-02
     state: Refinement
     title: Add the CI command-line interface
     description: Add a check command that accepts a repository path, commit context, policy configuration, and optional developer-proposed package versions, then emits human-readable and JSON results. Map BLOCK and execution errors to documented non-zero exits while keeping PASS and WARN distinguishable in output; test exit codes and output schema.
     llm-comments: []
+
   - id: ARCH-04-03
     state: Refinement
     title: Integrate ReachGate with GitHub Actions
     description: Add a reusable GitHub Actions workflow or action that runs the CI command on pull requests, uses read-only permissions, supports forked PRs without exposing secrets, and uploads the structured report as an artifact. Document setup and test the workflow configuration.
     llm-comments: []
+
   - id: ARCH-04-04
     state: Refinement
     title: Verify CI gate behavior end to end
     description: Add integration tests for PASS, WARN, BLOCK, invalid proposed fixes, and unavailable intelligence using deterministic fixtures. Verify the CI exit status and report agree, and that CI mode never writes to the repository or opens a PR.
     llm-comments: []
+
   - id: ARCH-04-05
     state: Refinement
     title: Implement asynchronous vulnerability triage
     description: Add a scheduled/manual triage use case that scans selected repositories, reuses CI evidence and policy components, and ranks findings using exploitation signals and reachability. Persist or export a structured run result and test ordering and partial-provider failures.
     llm-comments: []
+
   - id: ARCH-03-10
     state: Refinement
     title: Add constrained CrewAI orchestration
     description: Implement CrewAI workflows and typed tools for evidence gathering and finding explanations, with schema-validated outputs and bounded inputs. Keep final policy decisions in Python; agents must not access secrets, execute arbitrary commands, change gate status, or perform GitHub writes. Test these boundaries with mocked tools.
     llm-comments: []
+
   - id: ARCH-04-06
     state: Refinement
     title: Generate verified remediation proposals
     description: For triage findings with an available fix, generate a structured proposal containing the validated target version, affected manifests, rationale, and evidence references. Do not propose versions that fail the registry/advisory gate; test unsupported and ambiguous recommendations.
     llm-comments: []
+
   - id: ARCH-06-01
     state: Refinement
     title: Build an isolated remediation test runner
     description: Run candidate dependency changes in a disposable Docker environment with resource and time limits, no host credentials or Docker socket, and no network access after dependency provisioning where feasible. Test cleanup on success, failure, and timeout and ensure test code cannot access application secrets.
     llm-comments: []
+
   - id: ARCH-04-07
     state: Refinement
     title: Verify candidate changes and regression tests
     description: Apply only a validated proposal in the isolated runner, execute configured repository tests, and capture the resulting diff, test status, and bounded logs. Reject failed or incomplete runs and test successful changes, test failures, timeouts, and cleanup.
     llm-comments: []
+
   - id: ARCH-03-11
     state: Refinement
     title: Build the Streamlit triage console
     description: Display ranked findings, advisory and exploitation evidence, reachability call sites and scope, proposed versions, diffs, and test logs from stored run results. Clearly label unknown or stale evidence and test the view against representative result fixtures.
     llm-comments: []
+
   - id: ARCH-06-02
     state: Refinement
     title: Add authenticated human approvals and overrides
     description: Require an authenticated authorized engineer to approve PR creation or record a policy override with a reason. Bind each action to the repository, base commit, and exact proposal; reject stale or replayed approvals and cover authorization and audit behavior with tests.
     llm-comments: []
+
   - id: ARCH-06-03
     state: Refinement
     title: Create approved remediation pull requests
     description: Add a narrowly scoped GitHub integration that creates a branch and PR only after a valid human approval and successful candidate tests. Record the created PR, never auto-merge, and test denied, stale, and successful approvals without exposing write credentials to CI or agents.
     llm-comments: []
+
   - id: ARCH-07-01
     state: Refinement
     title: Persist decision and approval audit records
     description: Implement durable audit storage for run inputs, evidence references, policy and analyzer versions, decisions, test outcomes, approvals, overrides, and PR URLs. Use access controls and retention limits; test that a stored run can be reconstructed without persisting secrets.
     llm-comments: []
+
   - id: ARCH-07-02
     state: Refinement
     title: Add operational telemetry and redaction
     description: Instrument provider calls, analysis, policy evaluation, tests, and human actions with correlation IDs and OpenTelemetry metrics/traces. Redact credentials and unnecessary source content; make Langfuse optional and test telemetry emission and redaction.
     llm-comments: []
+
   - id: ARCH-06-04
     state: Refinement
     title: Harden service and integration boundaries
     description: Add caller authentication and repository authorization for service entry points, plus payload limits, rate limits, bounded retries, response-size limits, and outbound restrictions for external integrations. Verify unauthorized and oversized requests fail explicitly without leaking secrets.
     llm-comments: []
+
   - id: ARCH-09-01
     state: Refinement
     title: Add end-to-end acceptance coverage and operator docs

@@ -25,9 +25,16 @@ source .venv/bin/activate
 
 ## Configuration
 
-Settings are validated from `REACHGATE_`-prefixed environment variables. A secret
-manager can inject credentials into the environment; never commit tokens or put
-them in prompts or logs.
+Settings are validated from `REACHGATE_`-prefixed environment variables and a
+`.env` file in the working directory. Create a local file from the template:
+
+```powershell
+Copy-Item example.env .env
+```
+
+Process environment variables take precedence over values in `.env`, so CI and
+secret managers can inject credentials without writing them to disk. The `.env`
+file is git-ignored; never commit tokens or put them in prompts or logs.
 
 | Setting | Default | Description |
 |---|---:|---|

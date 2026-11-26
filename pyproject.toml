@@ -12,6 +12,7 @@ license = "MIT"
 dependencies = [
     "pydantic>=2.7,<3",
     "pydantic-settings>=2.2,<3",
+    "python-dotenv>=1.0,<2",
 ]
 
 [project.optional-dependencies]
