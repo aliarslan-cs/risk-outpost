@@ -50,12 +50,16 @@ file is git-ignored; never commit tokens or put them in prompts or logs.
 
 ## Dependency inventory
 
-`reachgate.analysis.inventory.inventory_dependencies(path)` accepts a
+`reachgate.analysis.inventory.inventory_dependencies(path, ecosystem="PyPI")`
+selects the PyPI inventory adapter. The ecosystem argument defaults to `PyPI`
+for compatibility; unsupported ecosystem names raise
+`UnsupportedEcosystemError`. Each call selects one ecosystem. The PyPI adapter accepts a
 `pyproject.toml`, `requirements.txt`, `uv.lock`, or `poetry.lock` path. Lockfiles
 use the adjacent `pyproject.toml` to identify direct dependencies and traverse
 their dependency graph. Standalone manifests must use exact `==` pins; they
 cannot identify transitive dependencies. Requirements-file entries are treated
 as direct with unknown scope because that format does not encode either fact.
+The Python-specific implementation is in `reachgate.analysis.python_inventory`.
 
 The inventory is conservative: environment markers, requested extras, non-PyPI
 sources, included requirements, multiple locked versions, and unsupported

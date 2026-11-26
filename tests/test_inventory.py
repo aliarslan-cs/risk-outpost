@@ -4,8 +4,52 @@ from pathlib import Path
 
 import pytest
 
-from reachgate.analysis.inventory import InventoryError, inventory_dependencies
-from reachgate.domain.models import DependencyScope
+from reachgate.analysis import inventory as inventory_module
+from reachgate.analysis.inventory import (
+    InventoryError,
+    UnsupportedEcosystemError,
+    inventory_dependencies,
+)
+from reachgate.analysis.python_inventory import inventory_dependencies as python_inventory
+from reachgate.domain.models import DependencyRecord, DependencyScope
+from reachgate.domain.ports import DependencyInventory
+
+
+def test_python_inventory_satisfies_port_and_preserves_existing_entry_point(tmp_path: Path) -> None:
+    """Use the Python implementation via the generic callable and old import path."""
+    manifest = tmp_path / "requirements.txt"
+    manifest.write_text("requests==2.32.0\n", encoding="utf-8")
+    inventory: DependencyInventory = python_inventory
+
+    assert inventory(manifest) == inventory_dependencies(manifest)
+    assert inventory(manifest) == inventory_dependencies(manifest, ecosystem="PyPI")
+    with pytest.raises(InventoryError):
+        inventory(tmp_path / "unsupported.txt")
+
+
+def test_inventory_selects_requested_ecosystem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Dispatch a single request to its selected adapter without Python normalization."""
+    manifest = tmp_path / "package-lock.json"
+    expected = DependencyRecord(
+        name="@example/package", ecosystem="npm", version="1.0.0", is_direct=True
+    )
+
+    def fake_inventory(path: Path) -> list[DependencyRecord]:
+        """Return a representative result from another ecosystem's adapter."""
+        assert path == manifest
+        return [expected]
+
+    monkeypatch.setitem(inventory_module._INVENTORIES, "npm", fake_inventory)
+    assert inventory_dependencies(manifest, ecosystem="npm") == [expected]
+
+
+@pytest.mark.parametrize("ecosystem", ["npm", "", "pypi"])
+def test_inventory_rejects_unsupported_ecosystems(tmp_path: Path, ecosystem: str) -> None:
+    """Do not silently use PyPI for an unsupported or misspelled ecosystem."""
+    with pytest.raises(UnsupportedEcosystemError, match="Unsupported inventory ecosystem"):
+        inventory_dependencies(tmp_path / "requirements.txt", ecosystem=ecosystem)
 
 
 def test_pinned_pyproject_inventory(tmp_path: Path) -> None:

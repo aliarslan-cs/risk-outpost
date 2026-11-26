@@ -39,6 +39,12 @@ tasks:
       - "Implemented conservative Python dependency inventory for pinned manifests and supported uv/Poetry lock graphs. Assumptions: requirements.txt entries are direct with unknown scope; lockfile traversal inventories declared groups, not a specific installed environment. Unsupported conditional, sourced, ambiguous, or unresolved inputs raise InventoryError. Validation: editable install, 30 tests passed, Ruff and formatting checks passed."
       - "Approved by user and marked Done."
 
+  - id: ARCH-08-02
+    state: Refinement
+    title: Enforce adapter contracts with static type checking
+    description: Configure a Python static type checker as a development dependency and run it locally and in CI. Check the ecosystem-neutral protocols and their adapter assignments, including the existing PyPI inventory adapter, so incompatible method signatures fail the check. Document the command and verify that a compatible adapter passes and an incompatible adapter fails.
+    llm-comments: []
+
   - id: ARCH-03-02
     state: Refinement
     title: Integrate OSV advisory data
@@ -72,7 +78,7 @@ tasks:
   - id: ARCH-03-07
     state: Refinement
     title: Verify PyPI package versions
-    description: Implement a PyPI registry adapter for package existence and available versions, with bounded timeouts and explicit errors. Add tests for existing and missing packages, malformed responses, and registry unavailability.
+    description: Implement a PyPI registry adapter for package existence and available versions, using the ecosystem-neutral PackageRegistry contract, with bounded timeouts and explicit errors. Add tests for existing and missing packages, malformed responses, and registry unavailability.
     llm-comments: []
 
   - id: ARCH-03-08
@@ -84,13 +90,13 @@ tasks:
   - id: ARCH-03-09
     state: Refinement
     title: Analyze Python dependency reachability
-    description: Implement a conservative Python AST analyzer that records dependency imports and statically observed calls in production versus test/development paths. Return reachable, not_found_in_scope, or unknown with file/symbol evidence and analyzer scope; test dynamic imports and unsupported cases resolve to unknown, never silently unreachable.
+    description: Implement a conservative Python AST analyzer using the ecosystem-neutral ReachabilityAnalyzer contract that records dependency imports and statically observed calls in production versus test/development paths. Return reachable, not_found_in_scope, or unknown with file/symbol evidence and analyzer scope; test dynamic imports and unsupported cases resolve to unknown, never silently unreachable.
     llm-comments: []
 
   - id: ARCH-05-02
     state: Refinement
     title: Validate candidate versions against advisories
-    description: Use PyPI and Python packaging version semantics to verify a proposed version exists, is strictly newer than the installed version, and is outside affected ranges while satisfying an advisory fixed range. Reject ambiguous or unavailable evidence and cover boundary versions with unit tests.
+    description: Implement the ecosystem-neutral CandidateVersionValidator contract using PyPI and Python packaging version semantics to verify a proposed version exists, is strictly newer than the installed version, and is outside affected ranges while satisfying an advisory fixed range. Reject ambiguous or unavailable evidence and cover boundary versions with unit tests.
     llm-comments: []
 
   - id: ARCH-05-03
@@ -102,13 +108,13 @@ tasks:
   - id: ARCH-04-01
     state: Refinement
     title: Implement the CI evaluation use case
-    description: Compose dependency inventory, intelligence, reachability, version validation, and deterministic policy for a supplied repository commit. Return the versioned decision contract and per-source completeness; add unit tests using fake adapters without network access.
+    description: Compose dependency inventory, intelligence, reachability, version validation, and deterministic policy for a supplied repository commit. Depend on ecosystem-neutral ports rather than Python-specific implementations. Return the versioned decision contract and per-source completeness; add unit tests using fake adapters without network access.
     llm-comments: []
 
   - id: ARCH-04-02
     state: Refinement
     title: Add the CI command-line interface
-    description: Add a check command that accepts a repository path, commit context, policy configuration, and optional developer-proposed package versions, then emits human-readable and JSON results. Map BLOCK and execution errors to documented non-zero exits while keeping PASS and WARN distinguishable in output; test exit codes and output schema.
+    description: Add a check command that accepts a repository path, commit context, policy configuration, and optional developer-proposed package versions, then emits human-readable and JSON results. Add an --ecosystem option to select one supported ecosystem per invocation, defaulting to PyPI, and reject unsupported values explicitly. Map BLOCK and execution errors to documented non-zero exits while keeping PASS and WARN distinguishable in output; test ecosystem selection, exit codes, and output schema.
     llm-comments: []
 
   - id: ARCH-04-03
