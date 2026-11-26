@@ -39,7 +39,7 @@ weakening scope or provenance.
 | Capability | Candidate and documented scope | MVP recommendation and gaps |
 |---|---|---|
 | Dependency inventory | Existing `reachgate.analysis.inventory` selects the PyPI adapter; supported manifests and lockfiles are described in the [README](../README.md#dependency-inventory). | Wrap the existing inventory as a CrewAI tool. Bind the input to the authorized checkout, preserve its explicit errors and scope limitations, and do not send repository files to an external server. |
-| OSV | The existing `reachgate.intelligence.osv` returns typed evidence. The [cyanheads OSV server](https://github.com/cyanheads/osv-advisory-mcp-server) documents package, batch, commit and advisory queries, including pagination/truncation indicators. The [Stacklok OSV server](https://github.com/StacklokLabs/osv-mcp) also documents single and batch queries. | Wrap the existing adapter; retain OSV IDs, aliases, range events and provenance. If evaluating an MCP alternative, test continuation, partial failures and normalization. Queries disclose package names, ecosystems and versions to OSV; no source files are required. |
+| OSV | The existing `reachgate.intelligence.osv` returns typed evidence. The [Stacklok OSV server](https://github.com/StacklokLabs/osv-mcp) supports single, batch, commit and advisory queries; see the evaluation below. The [cyanheads OSV server](https://github.com/cyanheads/osv-advisory-mcp-server) documents package, batch, commit and advisory queries, including pagination/truncation indicators. | Continue using the existing adapter as a CrewAI tool unless the Stacklok gaps below are resolved and tested. Retain OSV IDs, aliases, range events and provenance. Queries disclose package names, ecosystems and versions to OSV; no source files are required. |
 | NVD | [cyanheads NVD](https://github.com/cyanheads/nist-nvd-mcp-server) documents CVE lookup with CVSS, pagination, missing IDs and rate limits. The [NVD API](https://nvd.nist.gov/developers/vulnerabilities) is the authoritative source. | Prefer a typed NVD API tool with source and retrieval time; handle pagination, absent records, throttling and failures. The optional NVD key belongs in process/secret configuration, never the prompt. Evaluate the MCP candidate if its output and failure semantics meet the contract. |
 | FIRST EPSS | [cyanheads EPSS](https://github.com/cyanheads/first-epss-mcp-server) documents scores, percentiles, dates, missing CVEs and bounded continuation. [FIRST's API](https://api.first.org/epss/) provides the source data. | Prefer a typed FIRST API tool. Preserve score date separately from retrieval time; report missing, truncated or unavailable results explicitly. No repository access or provider key is needed for the public lookup. |
 | CISA KEV | [cyanheads CISA](https://github.com/cyanheads/cisa-cybersecurity-mcp-server) documents batched KEV checks, cached catalog metadata and explicit unavailable/unprocessed results. [CISA's catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) links the JSON feed and schema. | Prefer a typed, validated CISA JSON-feed tool with catalog version, retrieval time and freshness status. A non-match is meaningful only against a successfully retrieved, acceptably fresh complete catalog. Evaluate the MCP candidate's cache freshness and continuation before use. |
@@ -47,6 +47,41 @@ weakening scope or provenance.
 | Remote GitHub repository and commit | The [GitHub MCP server](https://github.com/github/github-mcp-server) documents repository/file/commit access, tool allowlists and [read-only mode](https://github.com/github/github-mcp-server/blob/main/docs/server-configuration.md#read-only-mode). It also offers write operations in other configurations. | Evaluate the official server in read-only mode with only required tools and a short-lived repository-scoped read credential. Enforce the authorized repository and exact commit independently in a wrapper; read-only mode and tool filtering alone do not enforce that boundary. Test private/fork access, omitted refs, traversal and write denial before use. |
 | Local Git and workspace | The [MCP filesystem server](https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem) documents read-only mode, allowed directories and root confinement. The [archived Git server](https://github.com/modelcontextprotocol/servers-archived/tree/main/src/git) includes both read and write operations. | Evaluate a pinned filesystem server with `--read-only` and `--confine-roots`, limited to a disposable authorized checkout at the requested commit. Enforce OS-level read-only access and test symlinks and traversal. Prefer narrowly scoped Git reads through a direct tool over the archived mixed read/write server; do not expose shell execution. |
 | Python reachability | [PyCG](https://github.com/vitsalis/PyCG) documents static Python call-graph generation; its project metadata requires Python 3.12+, while ReachGate supports 3.11+. No researched candidate establishes complete dependency reachability under this project's contract. | Evaluate PyCG or another maintained analyzer with representative repositories, import resolution and dynamic cases before integration. Positive call-site evidence can support `reachable`; incomplete or unsupported analysis is `unknown`. Do not infer `not_found_in_scope` from an empty graph or agent reasoning. |
+
+## Stacklok OSV evaluation
+
+Reviewed [v0.2.1](https://github.com/StacklokLabs/osv-mcp/tree/v0.2.1)
+(`965c65ae2bf434ce65229254f0acacabb6a624c7`) on 2026-11-27. Its documented
+package/commit, batch and advisory-by-ID tools and streamable HTTP transport
+make it a plausible future CrewAI MCP integration. It uses Apache-2.0 and queries
+the public OSV API without an OSV credential. Its batch query returns advisory
+IDs and modification times, so full records require additional lookups.
+
+The tagged source has material gaps for ReachGate's evidence contract:
+
+- The [OSV response types](https://github.com/StacklokLabs/osv-mcp/blob/965c65ae2bf434ce65229254f0acacabb6a624c7/pkg/osv/client.go#L101-L153)
+  do not include advisory aliases or `last_affected` events, so decoding and
+  re-encoding drops them. These fields cannot be recovered from that tool output.
+- The [query tool schema and handler](https://github.com/StacklokLabs/osv-mcp/blob/965c65ae2bf434ce65229254f0acacabb6a624c7/pkg/mcp/server.go#L70-L103)
+  do not accept a page token or follow additional pages. The response can carry
+  `next_page_token`; a caller must treat it as incomplete, not a clean result.
+- Its [client](https://github.com/StacklokLabs/osv-mcp/blob/965c65ae2bf434ce65229254f0acacabb6a624c7/pkg/osv/client.go#L156-L197)
+  uses a fixed 30-second request context and does not propagate caller
+  cancellation. It does return tool errors for failed OSV requests.
+- The server [defaults to listening on all interfaces](https://github.com/StacklokLabs/osv-mcp/blob/965c65ae2bf434ce65229254f0acacabb6a624c7/cmd/server/main.go#L81-L87).
+  Bind explicitly to loopback or isolate it, restrict access and egress, and
+  never expose it publicly without an authenticated boundary.
+- Its README states Go 1.21+, but its tagged
+  [module configuration](https://github.com/StacklokLabs/osv-mcp/blob/965c65ae2bf434ce65229254f0acacabb6a624c7/go.mod)
+  specifies Go 1.27 and toolchain 1.27.4. Verify the actual build environment.
+
+The current Python adapter already follows OSV pages and retains aliases,
+ordered events, explicit errors and retrieval provenance. Keep it as the MVP
+tool rather than replacing it with this server. Reconsider Stacklok if a later
+version preserves all required fields and supports complete pagination; verify
+its CrewAI transport, output validation, source URL/retrieval time, failures,
+timeouts and security with pinned artifacts and contract tests first. This was
+a source review, not a server execution, compatibility test or security audit.
 
 ## Compatibility, maintenance and licensing
 
