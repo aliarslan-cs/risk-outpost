@@ -8,11 +8,12 @@ valid-states:
   - Done
 tasks:
   - id: ARCH-08-01
-    state: In Review
+    state: Done
     title: Scaffold the Python application
     description: Create the installable src/reachgate package, dependency and tool configuration, test layout, and documented local setup. Add a minimal test and verify the documented install, lint, and test commands work.
     llm-comments:
       - "Created the installable package, development tooling configuration, smoke test, and setup instructions. Validation passed: editable install, pytest (1 passed), Ruff, package metadata check, and git diff --check."
+      - "Approved by user and marked Done."
   - id: ARCH-05-01
     state: Done
     title: Define validated domain contracts
