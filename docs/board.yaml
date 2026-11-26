@@ -48,11 +48,12 @@ tasks:
       - "Approved by user and marked Done."
 
   - id: ARCH-03-02
-    state: In Review
+    state: Done
     title: Integrate OSV advisory data
     description: Implement a typed OSV.dev adapter that queries advisories for normalized dependencies and returns affected/fixed ranges, identifiers, source URLs, and retrieval time. Cover successful, empty, malformed, timed-out, and unavailable responses with tests.
     llm-comments:
       - "Implemented paginated OSV lookups with typed advisory evidence, explicit provider errors, and provenance. Assumptions: explicit affected-version lists are valid without ranges; Git fix commits are retained as range events, not package versions. Validation: 59 tests passed, mypy and Ruff passed, and a live lookup for the public requests 2.19.1 sample returned 10 advisories."
+      - "Approved by user and marked Done."
 
   - id: ARCH-03-03
     state: Refinement
