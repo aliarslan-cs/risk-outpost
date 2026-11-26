@@ -68,19 +68,25 @@ tasks:
   - id: ARCH-03-03
     state: Refinement
     title: Integrate NVD CVSS metadata
-    description: Expose NVD 2.0 CVSS data and source provenance to CrewAI through a typed tool or suitable existing MCP integration. Handle pagination, rate limits, absent matches, and provider errors explicitly and add mocked contract tests.
+    description: Implement an independently callable typed Python tool for NVD 2.0 CVSS data and source provenance, without depending on CrewAI or MCP. Handle pagination, rate limits, absent matches, and provider errors explicitly and add mocked contract tests. Make it suitable for the shared intelligence MCP server.
     llm-comments: []
 
   - id: ARCH-03-04
     state: Refinement
     title: Integrate FIRST EPSS scores
-    description: Expose FIRST EPSS scores and retrieval dates to CrewAI through a typed tool or suitable existing MCP integration. Validate response data and test missing CVEs, malformed responses, timeouts, and provider failures.
+    description: Implement an independently callable typed Python tool for FIRST EPSS scores and retrieval dates, without depending on CrewAI or MCP. Validate response data and test missing CVEs, malformed responses, timeouts, and provider failures. Make it suitable for the shared intelligence MCP server.
     llm-comments: []
 
   - id: ARCH-03-05
     state: Refinement
     title: Integrate the CISA KEV feed
-    description: Expose CISA KEV matches and feed provenance to CrewAI through a typed tool or suitable existing MCP integration. Record retrieval time and test matches, non-matches, stale or invalid data, and refresh failures.
+    description: Implement an independently callable typed Python tool for CISA KEV matches and feed provenance, without depending on CrewAI or MCP. Record retrieval time and test matches, non-matches, stale or invalid data, and refresh failures. Make it suitable for the shared intelligence MCP server.
+    llm-comments: []
+
+  - id: ARCH-03-14
+    state: Refinement
+    title: Expose intelligence tools through one MCP server
+    description: Implement one thin ReachGate MCP server exposing the existing OSV adapter and the independent NVD, FIRST EPSS, and CISA KEV tools to CrewAI. Keep provider logic, validated evidence, and errors independently callable from Python without CrewAI or MCP; do not duplicate policy or provider logic. Keep credentials server-side, restrict exposed tools and transport, and document setup. Test each tool through MCP against direct calls, including provenance, invalid inputs, timeouts, provider failures, and explicit incomplete results.
     llm-comments: []
 
   - id: ARCH-03-06
@@ -152,13 +158,13 @@ tasks:
   - id: ARCH-03-10
     state: Refinement
     title: Add CrewAI-led evidence orchestration
-    description: Implement simple CrewAI workflows for CI and triage that invoke approved tools and MCP integrations for inventory, advisory intelligence, repository inspection, and reachability, and explain findings. Reuse the existing inventory and OSV adapters as tools. Validate structured evidence and outputs, limit calls and inputs, and report omitted or failed required tools explicitly. Keep version validation and final policy decisions in Python; agents must not access secrets, execute arbitrary commands, change gate status, or perform GitHub writes. Test tool orchestration and boundaries with mocks.
+    description: Implement simple CrewAI workflows for CI and triage that invoke approved tools and MCP integrations for inventory, advisory intelligence, repository inspection, and reachability, and explain findings. Reuse the existing inventory adapter and invoke the shared intelligence MCP server. Validate structured evidence and outputs, limit calls and inputs, and report omitted or failed required tools explicitly. Keep version validation and final policy decisions in Python; agents must not access secrets, execute arbitrary commands, change gate status, or perform GitHub writes. Test tool orchestration and boundaries with mocks.
     llm-comments: []
 
   - id: ARCH-03-12
     state: Refinement
     title: Connect approved MCP tools to CrewAI
-    description: Use the ARCH-03-13 research to verify and connect suitable MCP servers, including read-only Git/GitHub repository inspection, and expose only the required tools to CrewAI. Prefer existing integrations and direct typed wrappers; create a custom MCP server only if it provides a clear benefit. Scope access to the authorized repository and commit, keep credentials outside prompts, bound calls and outputs, and treat responses as untrusted. Test allowed and denied tools, scope enforcement, malformed responses, timeouts, and server failures.
+    description: Connect the shared intelligence MCP server from ARCH-03-14 and verify and connect suitable MCP servers for other capabilities, including read-only Git/GitHub repository inspection, using the ARCH-03-13 research. Expose only the required tools to CrewAI. Scope repository access to the authorized repository and commit, keep credentials outside prompts, bound calls and outputs, and treat responses as untrusted. Test allowed and denied tools, scope enforcement, malformed responses, timeouts, and server failures.
     llm-comments: []
 
   - id: ARCH-04-06

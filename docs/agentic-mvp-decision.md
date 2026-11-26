@@ -4,13 +4,14 @@
 
 For the agentic AI cohort MVP, CrewAI will lead the workflow: agents will invoke
 tools to gather vulnerability intelligence, inspect repositories, investigate
-reachability, and explain findings. Prefer suitable existing tools and MCP
-integrations over building everything from scratch; add only the integration
-code needed to use them safely.
+reachability, and explain findings. A single ReachGate intelligence MCP server
+exposes independent Python tools for OSV, NVD, FIRST EPSS, and CISA KEV.
+Prefer suitable existing tools and MCP integrations for other capabilities.
 
 Keep tools and their structured inputs and outputs independent of CrewAI where
-practical. This will allow a later Python-led workflow to reuse them. Existing
-Python components can also be exposed as tools rather than replaced.
+practical. The intelligence server is a thin transport layer, not the owner of
+provider or policy logic. This allows a later Python-led workflow to call the
+same tools directly without CrewAI or MCP. Reuse the existing OSV adapter.
 
 CrewAI does not itself guarantee accurate reachability analysis. Tool coverage
 and limitations must be visible, and inconclusive results should be reported as
@@ -22,8 +23,9 @@ planned MVP implementation.
 
 ## MVP tasks
 
-- Choose suitable intelligence, read-only repository, and reachability tools or
-  MCP integrations; verify their capabilities and limitations.
+- Implement independent intelligence tools and expose OSV, NVD, EPSS, and KEV
+  through one thin MCP server. Choose and verify suitable read-only repository
+  and reachability tools or integrations.
 - Connect them to a simple CrewAI workflow with bounded access and structured,
   validated results.
 - Preserve evidence provenance and surface tool failures and unknown
@@ -36,6 +38,7 @@ planned MVP implementation.
 
 - Move workflow sequencing and evidence collection into Python, reusing the
   same tools and result contracts.
-- Make CrewAI optional and assistive for investigation and explanations.
+- Remove CrewAI and the intelligence MCP transport from that workflow, or keep
+  them only where they provide value.
 - Verify that the Python-led workflow preserves policy outcomes, evidence
   handling, and security boundaries.

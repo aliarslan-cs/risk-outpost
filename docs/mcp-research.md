@@ -30,16 +30,16 @@ documentation. Pin and review any selected version before execution.
 
 ## Recommendations
 
-All MCP choices below are **conditional candidates**, not approved dependencies.
-For straightforward intelligence lookups, prefer small typed direct tools so
-deterministic Python code can use the same validated evidence without depending
-on an agent or MCP server. Reassess if a server demonstrably reduces work without
-weakening scope or provenance.
+External MCP choices below are **conditional candidates**, not approved
+dependencies. The subsequent MVP decision is to expose the four independent
+OSV, NVD, EPSS, and KEV Python tools through one thin ReachGate MCP server.
+Python workflows can call those tools directly without CrewAI or MCP; the server
+must preserve their validated evidence and errors without duplicating logic.
 
 | Capability | Candidate and documented scope | MVP recommendation and gaps |
 |---|---|---|
 | Dependency inventory | Existing `reachgate.analysis.inventory` selects the PyPI adapter; supported manifests and lockfiles are described in the [README](../README.md#dependency-inventory). | Wrap the existing inventory as a CrewAI tool. Bind the input to the authorized checkout, preserve its explicit errors and scope limitations, and do not send repository files to an external server. |
-| OSV | The existing `reachgate.intelligence.osv` returns typed evidence. The [Stacklok OSV server](https://github.com/StacklokLabs/osv-mcp) supports single, batch, commit and advisory queries; see the evaluation below. The [cyanheads OSV server](https://github.com/cyanheads/osv-advisory-mcp-server) documents package, batch, commit and advisory queries, including pagination/truncation indicators. | Continue using the existing adapter as a CrewAI tool unless the Stacklok gaps below are resolved and tested. Retain OSV IDs, aliases, range events and provenance. Queries disclose package names, ecosystems and versions to OSV; no source files are required. |
+| OSV | The existing `reachgate.intelligence.osv` returns typed evidence. The [Stacklok OSV server](https://github.com/StacklokLabs/osv-mcp) supports single, batch, commit and advisory queries; see the evaluation below. The [cyanheads OSV server](https://github.com/cyanheads/osv-advisory-mcp-server) documents package, batch, commit and advisory queries, including pagination/truncation indicators. | Expose the existing adapter through the ReachGate intelligence MCP server. Retain OSV IDs, aliases, range events and provenance. Queries disclose package names, ecosystems and versions to OSV; no source files are required. |
 | NVD | [cyanheads NVD](https://github.com/cyanheads/nist-nvd-mcp-server) documents CVE lookup with CVSS, pagination, missing IDs and rate limits. The [NVD API](https://nvd.nist.gov/developers/vulnerabilities) is the authoritative source. | Prefer a typed NVD API tool with source and retrieval time; handle pagination, absent records, throttling and failures. The optional NVD key belongs in process/secret configuration, never the prompt. Evaluate the MCP candidate if its output and failure semantics meet the contract. |
 | FIRST EPSS | [cyanheads EPSS](https://github.com/cyanheads/first-epss-mcp-server) documents scores, percentiles, dates, missing CVEs and bounded continuation. [FIRST's API](https://api.first.org/epss/) provides the source data. | Prefer a typed FIRST API tool. Preserve score date separately from retrieval time; report missing, truncated or unavailable results explicitly. No repository access or provider key is needed for the public lookup. |
 | CISA KEV | [cyanheads CISA](https://github.com/cyanheads/cisa-cybersecurity-mcp-server) documents batched KEV checks, cached catalog metadata and explicit unavailable/unprocessed results. [CISA's catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) links the JSON feed and schema. | Prefer a typed, validated CISA JSON-feed tool with catalog version, retrieval time and freshness status. A non-match is meaningful only against a successfully retrieved, acceptably fresh complete catalog. Evaluate the MCP candidate's cache freshness and continuation before use. |
@@ -76,9 +76,9 @@ The tagged source has material gaps for ReachGate's evidence contract:
   specifies Go 1.27 and toolchain 1.27.4. Verify the actual build environment.
 
 The current Python adapter already follows OSV pages and retains aliases,
-ordered events, explicit errors and retrieval provenance. Keep it as the MVP
-tool rather than replacing it with this server. Reconsider Stacklok if a later
-version preserves all required fields and supports complete pagination; verify
+ordered events, explicit errors and retrieval provenance. Expose it through the
+ReachGate intelligence MCP server rather than replacing it with Stacklok.
+Reconsider Stacklok if a later version preserves all required fields and supports complete pagination; verify
 its CrewAI transport, output validation, source URL/retrieval time, failures,
 timeouts and security with pinned artifacts and contract tests first. This was
 a source review, not a server execution, compatibility test or security audit.
@@ -139,9 +139,8 @@ Registry listings and publisher claims are not trust or security guarantees.
   results, stale data and failures. Keep credentials out of prompts and logs.
 - Explicitly assess data sent to third-party hosted servers; credentials and
   private repository contents must not be sent without authorization.
-- A custom MCP server is **not recommended yet**: typed Python tools already
-  support the existing inventory and OSV adapters. Consider one only if multiple
-  independent MCP clients need the same audited boundary and it provides a
-  concrete benefit over direct wrappers.
+- The planned custom intelligence MCP server is limited to transport and the
+  four provider tools. Inventory, registry and repository tools remain outside
+  it; independently callable Python tools remain the source of provider logic.
 - Follow-up tasks must verify server behavior, CrewAI compatibility, permissions
   and evidence completeness with mocked failures and representative repositories.

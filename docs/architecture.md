@@ -12,7 +12,7 @@ CrewAI agents lead evidence gathering and investigation by invoking bounded tool
 
 ### Later: Python-led workflow
 
-Move orchestration and evidence collection into Python, reusing the tools and structured contracts. CrewAI becomes optional and assistive for investigation and explanations. This is future work, not a second workflow required for the cohort MVP.
+Move orchestration and evidence collection into Python, calling the same intelligence tools directly and reusing their structured contracts. CrewAI and the intelligence MCP transport can then be removed from that workflow. This is future work, not a second workflow required for the cohort MVP.
 
 ## 2. Design principles
 
@@ -32,9 +32,11 @@ Move orchestration and evidence collection into Python, reusing the tools and st
                |
          CrewAI workflow
           /            \
- Intelligence tools   Repository and analysis tools
- OSV/NVD/EPSS/KEV     Git/GitHub MCP + static analysis
-          \            /
+ Intelligence MCP     Repository and analysis tools
+       |                       |
+ Python OSV/NVD/      Git/GitHub MCP + static analysis
+ EPSS/KEV tools                |
+          \                   /
         Validated evidence
                |
    Deterministic version and policy checks
@@ -50,7 +52,9 @@ Provides separate use cases for CI evaluation and asynchronous triage. It valida
 
 ### CrewAI tools and MCP integrations
 
-Expose dependency inventory, OSV.dev, NVD 2.0, FIRST EPSS, CISA KEV, registry lookup, repository inspection, and static analysis as approved tools for agents. Reuse the existing inventory and OSV adapters and prefer suitable existing tools or MCP servers for other capabilities. Connect a read-only Git/GitHub MCP server for repository inspection; select and verify its capabilities during implementation rather than assuming a particular server is available. If no suitable integration exists, use a small typed tool wrapper; create a custom MCP server only if it provides a clear benefit over a direct tool.
+Expose OSV.dev, NVD 2.0, FIRST EPSS, and CISA KEV through one ReachGate intelligence MCP server. This server is a thin transport adapter over independently callable, typed Python tools: it must not duplicate provider logic or contain policy decisions. Reuse the existing OSV adapter; implement the other provider tools independently of CrewAI and MCP. The server translates their validated evidence and explicit errors into MCP responses, with credentials held in server-side configuration.
+
+Expose dependency inventory, registry lookup, repository inspection, and static analysis separately as approved tools for agents; they are outside the intelligence server's scope. Reuse the existing inventory adapter. Connect a read-only Git/GitHub MCP server for repository inspection; select and verify its capabilities during implementation rather than assuming a particular server is available.
 
 See [MCP and tool research](./mcp-research.md) for conditional candidates, direct-tool fallbacks, and verification gaps.
 
@@ -124,7 +128,7 @@ Keep raw upstream payloads only as needed for audit/debugging, with retention li
 - **GitHub Actions:** ephemeral CI caller; provide only the read permissions and short-lived identity needed for the target repository. Do not expose write tokens to PR-controlled code.
 - **ReachGate service:** stateless API and workers; authenticate callers, enforce repository authorization, validate payload sizes, and rate-limit external requests.
 - **Analysis/test runner:** isolated disposable container or VM with CPU, memory, process, and wall-clock limits. Do not mount host credentials or Docker sockets. Treat repository files and package build scripts as untrusted.
-- **External APIs and MCP:** use approved servers and expose only necessary tools, with outbound allowlisting where practical, timeouts, bounded retries, response-size limits, and explicit source errors. Scope repository tools to the authorized repository and commit and keep them read-only during analysis. Treat repository content and tool responses as untrusted, not instructions.
+- **External APIs and MCP:** run the intelligence server with only the four required provider tools and server-side credentials; restrict its transport and network access. Use approved servers and expose only necessary tools, with outbound allowlisting where practical, timeouts, bounded retries, response-size limits, and explicit source errors. Scope repository tools to the authorized repository and commit and keep them read-only during analysis. Treat repository content and tool responses as untrusted, not instructions.
 - **Secrets and data:** use a managed secret store for API credentials; never place tokens in prompts, traces, CI artifacts, or logs. Minimize and redact source snippets and paths in telemetry.
 - **Human actions:** separate read/analyze permissions from PR-write permissions. Require an authenticated approver, capture the exact approved diff, and prevent approval replay against a different base or proposal.
 
@@ -141,11 +145,11 @@ src/reachgate/
   api/             # CI and triage request/response contracts
   application/     # CI evaluation and async triage use cases
   domain/          # Findings, evidence, decisions, policy interfaces
-  intelligence/    # Intelligence and registry adapters where needed
+  intelligence/    # Independently callable provider and registry adapters
   analysis/        # Dependency inventory and reachability tool adapters
   policy/          # Deterministic version and build-gate rules
   agents/          # CrewAI orchestration and validated tool wrappers
-  integrations/    # GitHub/MCP, CI, audit, and telemetry adapters
+  integrations/    # Intelligence MCP, GitHub/MCP, CI, audit, and telemetry adapters
   console/         # Streamlit review and approval UI
 tests/
   unit/
@@ -159,7 +163,7 @@ The ecosystem-neutral contracts in `reachgate.domain.ports` define dependency in
 ## 9. Delivery sequence
 
 1. Define finding/decision schemas, policy configuration, and deterministic policy tests.
-2. Reuse dependency inventory and OSV integration as tools; select and connect suitable MCP and intelligence integrations.
+2. Reuse dependency inventory and OSV; implement independent NVD, EPSS, and KEV tools and expose the four intelligence tools through one thin MCP server.
 3. Add CrewAI orchestration and repository and reachability tools with explicit scope and failure handling.
 4. Add CI evaluation with stable `PASS / WARN / BLOCK` output and GitHub Actions integration.
 5. Add asynchronous triage, isolated candidate testing, and the human approval console.
