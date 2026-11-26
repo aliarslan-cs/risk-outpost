@@ -62,6 +62,7 @@ tasks:
     llm-comments:
       - "Documented conditional MCP candidates and direct-tool recommendations, including reuse of inventory and OSV, credential and scope controls, and the reachability verification gap. Smithery filtered queries returned HTTP 500 and a later API request returned 403; visible catalog listings were inspected but are not an exhaustive search. Validation: board YAML parsed, git diff --check passed, and 19 external source links returned HTTP 200. No servers were installed or security-audited."
       - "Review follow-up: assessed Stacklok OSV v0.2.1 source. Its response models omit aliases and last_affected events, and its tool lacks pagination continuation; retain the existing OSV adapter unless those gaps are resolved and verified. Source links, board YAML, and git diff --check passed. Server execution, CrewAI compatibility, and security were not tested. Deployment unavailable because the repository has no Podman Compose configuration."
+      - "Review follow-up: documented CVE Now as a hosted, closed-source aggregation alternative. CVE Now retention, evidence completeness, and security remain unverified."
 
   - id: ARCH-03-03
     state: Refinement

@@ -83,6 +83,25 @@ its CrewAI transport, output validation, source URL/retrieval time, failures,
 timeouts and security with pinned artifacts and contract tests first. This was
 a source review, not a server execution, compatibility test or security audit.
 
+## CVE Now evaluation
+
+[CVE Now](https://mcp.so/servers/cve-now) is a hosted MCP service aggregating
+OSV, NVD, EPSS, CISA KEV and other feeds. Its
+[provider documentation](https://github.com/sazabi/cve.now) also describes a
+JSON API, so a Python client could use it without CrewAI or MCP. It reports
+source links and polling health. Its service source code is not public; the
+repository's Apache-2.0 license covers its text, not the hosted server.
+
+The documented stack check accepts package/version lists or lockfile contents.
+Sending only dependency names and versions does not send source code, but those
+details may still be sensitive; lockfiles can contain more information. Retention
+and privacy terms, per-source freshness and completeness, failure behavior,
+affected-range fidelity, and licensing of returned data need review before use.
+Merged sources can simplify lookups, but upstream outages or stale snapshots
+must not be treated as complete evidence. No private inputs were sent and the
+service was not executed or security-audited. It remains an optional alternative
+or supplementary source, not a replacement for the planned independent tools.
+
 ## Compatibility, maintenance and licensing
 
 [CrewAI's MCP integration](https://docs.crewai.com/en/mcp/overview) documents
