@@ -56,10 +56,11 @@ tasks:
       - "Approved by user and marked Done."
 
   - id: ARCH-03-13
-    state: Todo
+    state: In Review
     title: Research MCP servers for the cohort MVP
     description: Before implementing the remaining integrations, search the official MCP Registry, GitHub MCP Registry, Smithery, and provider documentation for candidates covering OSV, NVD, EPSS, CISA KEV, PyPI, read-only Git/GitHub and workspace access, and Python reachability analysis. Record candidate links and evaluate capabilities, evidence and scope, CrewAI compatibility, maintenance, licensing, permissions, credential handling, and security. Document a recommended server or a direct-tool fallback for each capability, including reuse of existing inventory and OSV adapters; note gaps and whether a custom MCP server would provide a clear benefit. Registry listings are not a trust or security guarantee.
-    llm-comments: []
+    llm-comments:
+      - "Documented conditional MCP candidates and direct-tool recommendations, including reuse of inventory and OSV, credential and scope controls, and the reachability verification gap. Smithery filtered queries returned HTTP 500 and a later API request returned 403; visible catalog listings were inspected but are not an exhaustive search. Validation: board YAML parsed, git diff --check passed, and 19 external source links returned HTTP 200. No servers were installed or security-audited."
 
   - id: ARCH-03-03
     state: Refinement

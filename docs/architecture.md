@@ -52,6 +52,8 @@ Provides separate use cases for CI evaluation and asynchronous triage. It valida
 
 Expose dependency inventory, OSV.dev, NVD 2.0, FIRST EPSS, CISA KEV, registry lookup, repository inspection, and static analysis as approved tools for agents. Reuse the existing inventory and OSV adapters and prefer suitable existing tools or MCP servers for other capabilities. Connect a read-only Git/GitHub MCP server for repository inspection; select and verify its capabilities during implementation rather than assuming a particular server is available. If no suitable integration exists, use a small typed tool wrapper; create a custom MCP server only if it provides a clear benefit over a direct tool.
 
+See [MCP and tool research](./mcp-research.md) for conditional candidates, direct-tool fallbacks, and verification gaps.
+
 Normalize tool results into validated evidence records with upstream identifiers, source URLs, retrieval timestamps, and errors. Cache by ecosystem, package, version, and advisory where appropriate; expose cache age and refresh failures. Keep underlying tools and contracts usable independently of CrewAI for the later transition.
 
 ### Repository and reachability analysis
