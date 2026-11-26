@@ -2,7 +2,7 @@
 
 from datetime import date, datetime
 from enum import StrEnum
-from typing import Self
+from typing import Literal, Self
 from uuid import UUID
 
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -91,14 +91,38 @@ class EvidenceSourceStatus(DomainModel):
         return self
 
 
+class AdvisoryRangeEvent(DomainModel):
+    """Preserve an ordered advisory range boundary."""
+
+    kind: Literal["introduced", "fixed", "last_affected", "limit"]
+    version: str = Field(min_length=1)
+
+
+class AdvisoryRange(DomainModel):
+    """Describe an upstream version range without changing its semantics."""
+
+    type: Literal["ECOSYSTEM", "SEMVER", "GIT"]
+    events: list[AdvisoryRangeEvent] = Field(min_length=1)
+    repo: str | None = None
+
+
 class AdvisoryEvidence(DomainModel):
     """Capture affected and fixed versions from an advisory source."""
 
     advisory_id: str = Field(min_length=1)
-    affected_ranges: list[str] = Field(min_length=1)
+    affected_ranges: list[str | AdvisoryRange] = Field(default_factory=list)
+    affected_versions: list[str] = Field(default_factory=list)
     fixed_versions: list[str] = Field(default_factory=list)
+    aliases: list[str] = Field(default_factory=list)
     references: list[AnyHttpUrl] = Field(default_factory=list)
     provenance: EvidenceProvenance
+
+    @model_validator(mode="after")
+    def validate_affected_evidence(self) -> Self:
+        """Require a range or explicit affected versions."""
+        if not self.affected_ranges and not self.affected_versions:
+            raise ValueError("advisory requires affected ranges or versions")
+        return self
 
 
 class CvssEvidence(DomainModel):

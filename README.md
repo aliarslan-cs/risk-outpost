@@ -68,6 +68,17 @@ dependencies. Lockfile results represent declared groups, not a particular
 installed environment; a package used by multiple scopes is assigned its most
 production-relevant scope.
 
+## OSV advisory intelligence
+
+`reachgate.intelligence.osv.query_advisories(dependency)` queries OSV.dev for
+one normalized dependency, sending its name, ecosystem, and version to OSV.dev
+using the configured provider timeout. Results retain
+advisory identifiers, aliases, matching package versions and ordered range events,
+references, and retrieval provenance. Fixed boundaries are evidence, not proof that
+a candidate version is safe; Git commit boundaries are not package versions.
+Empty results mean no advisories were returned; unavailable, incomplete, or
+malformed responses raise `OSVError` instead.
+
 ## Checks
 
 Run the test suite, static type checker, and lint checks from the repository root:

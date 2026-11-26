@@ -48,10 +48,11 @@ tasks:
       - "Approved by user and marked Done."
 
   - id: ARCH-03-02
-    state: Refinement
+    state: In Review
     title: Integrate OSV advisory data
     description: Implement a typed OSV.dev adapter that queries advisories for normalized dependencies and returns affected/fixed ranges, identifiers, source URLs, and retrieval time. Cover successful, empty, malformed, timed-out, and unavailable responses with tests.
-    llm-comments: []
+    llm-comments:
+      - "Implemented paginated OSV lookups with typed advisory evidence, explicit provider errors, and provenance. Assumptions: explicit affected-version lists are valid without ranges; Git fix commits are retained as range events, not package versions. Validation: 59 tests passed, mypy and Ruff passed, and a live lookup for the public requests 2.19.1 sample returned 10 advisories."
 
   - id: ARCH-03-03
     state: Refinement
@@ -98,7 +99,7 @@ tasks:
   - id: ARCH-05-02
     state: Refinement
     title: Validate candidate versions against advisories
-    description: Implement the ecosystem-neutral CandidateVersionValidator contract using PyPI and Python packaging version semantics to verify a proposed version exists, is strictly newer than the installed version, and is outside affected ranges while satisfying an advisory fixed range. Reject ambiguous or unavailable evidence and cover boundary versions with unit tests.
+    description: Implement the ecosystem-neutral CandidateVersionValidator contract using PyPI and Python packaging version semantics to verify a proposed version exists, is strictly newer than the installed version, and is outside affected ranges while satisfying an advisory fixed range. Interpret structured range events and explicit affected versions; treat unsupported or incomplete evidence as unknown. Reject ambiguous or unavailable evidence and cover boundary versions with unit tests.
     llm-comments: []
 
   - id: ARCH-05-03
