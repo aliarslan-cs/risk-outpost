@@ -79,6 +79,14 @@ a candidate version is safe; Git commit boundaries are not package versions.
 Empty results mean no advisories were returned; unavailable, incomplete, or
 malformed responses raise `OSVError` instead.
 
+## NVD CVSS intelligence
+
+`reachgate.intelligence.nvd.get_cvss(cve_id)` retrieves CVSS metrics with their
+sources and retrieval provenance. A result distinguishes an absent CVE from a
+match without CVSS data. Provider errors raise `NVDError`; rate limits raise
+`NVDRateLimitError` and are not retried automatically. The configured optional
+NVD API key is sent only in the request header.
+
 ## Checks
 
 Run the test suite, static type checker, and lint checks from the repository root:
