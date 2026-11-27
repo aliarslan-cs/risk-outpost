@@ -105,10 +105,13 @@ tasks:
     llm-comments: []
 
   - id: ARCH-03-06
-    state: Refinement
-    title: Add intelligence caching and failure reporting
-    description: Cache provider results with configurable expiry and expose source status, cache age, and retrieval errors on each run. Test cache hits, expiry, refresh failures, and ensure failed sources cannot produce a complete-evidence result.
-    llm-comments: []
+    state: In Review
+    title: Add independent intelligence caching
+    description: Implement a reusable cache for OSV, NVD, FIRST EPSS, and CISA KEV results with configurable expiry, cache age, and explicit retrieval failures. Default to 60 minutes. Preserve provider freshness checks and test cache hits, expiry, and refresh failures independently of MCP and run orchestration.
+    llm-comments:
+      - "Blocked: per-run source status, cache age and incomplete-evidence enforcement require an actual run orchestration and tool-integration boundary, which are not implemented (ARCH-04-01 and ARCH-03-14 remain in Refinement). Provider functions alone do not define required sources, aggregate failures across multiple lookups, or populate run metadata. No implementation validation attempted; please prioritize those dependencies or specify an approved interim run/cache integration contract before unblocking."
+      - "User approved splitting standalone caching from per-run reporting; the latter is tracked by ARCH-03-15."
+      - "Implemented independent bounded in-memory caching for all four providers with configurable TTL, cache age, isolated results, explicit provider errors, and separate KEV catalog freshness checks. Assumptions: cache instances are process-local; expired data is not returned on refresh failure; 0 disables caching. Validation: 105 tests, mypy, Ruff lint and Python formatting passed."
 
   - id: ARCH-03-07
     state: Refinement
@@ -144,6 +147,12 @@ tasks:
     state: Refinement
     title: Implement the CI evaluation use case
     description: Run the CrewAI workflow to gather dependency, intelligence, and reachability evidence for a supplied repository commit, then invoke deterministic version validation and policy. Depend on ecosystem-neutral ports rather than Python-specific implementations. Validate outputs and track required sources independently of agent output so omitted, failed, or inconclusive calls remain incomplete. Return the versioned decision contract and per-source completeness; add unit tests using fake tools without network access.
+    llm-comments: []
+
+  - id: ARCH-03-15
+    state: Refinement
+    title: Report cached intelligence status on each run
+    description: Integrate the independent intelligence cache into run orchestration. Expose source status, cache age, and retrieval errors for each run, track required sources independently of agent output, and ensure failed, omitted, or stale required evidence cannot produce a complete-evidence result. Test cache hits, expiry, refresh failures, and multi-lookup source aggregation.
     llm-comments: []
 
   - id: ARCH-04-02

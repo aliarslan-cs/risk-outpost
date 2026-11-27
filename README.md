@@ -106,6 +106,18 @@ by default; callers can override `max_catalog_age` with a `timedelta`. Release
 age is a conservative freshness check, not proof the feed is up to date.
 Invalid, stale or unavailable catalogs raise `KEVError`.
 
+## Intelligence cache
+
+`riskoutpost.intelligence.cache.IntelligenceCache` offers cached versions of
+the four provider lookups. Each instance keeps up to 1,024 successful results
+per provider in memory; create and reuse an instance to share its entries.
+The configured TTL defaults to 60 minutes; zero disables caching. Results
+include retrieval time, cache age in seconds, and a cache-hit flag. Provider
+errors propagate unchanged, are not cached, and never return expired evidence.
+CISA catalog release freshness is also checked on cache hits. Cache contents do
+not persist across processes. Per-run status and completeness integration is
+future work.
+
 ## Checks
 
 Run the test suite, static type checker, and lint checks from the repository root:

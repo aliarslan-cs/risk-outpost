@@ -60,6 +60,11 @@ See [MCP and tool research](./mcp-research.md) for conditional candidates, direc
 
 Normalize tool results into validated evidence records with upstream identifiers, source URLs, retrieval timestamps, and errors. Cache by ecosystem, package, version, and advisory where appropriate; expose cache age and refresh failures. Keep underlying tools and contracts usable independently of CrewAI for the later transition.
 
+The independent `IntelligenceCache` offers bounded in-memory caching for the four
+provider tools, including retrieval time and cache age. Errors propagate without
+serving expired data; KEV catalog freshness is checked separately. Run-level
+source aggregation and completeness remain the responsibility of orchestration.
+
 ### Repository and reachability analysis
 
 The CrewAI reachability agent invokes read-only repository tools and a suitable static-analysis tool to inspect the requested commit, dependency graph, imports, and call sites in production versus test/development paths. Prefer an existing analyzer that meets the contract; implement only missing functionality. Python is the initial supported ecosystem; the chosen analyzer and its coverage must be verified.
