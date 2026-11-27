@@ -93,6 +93,15 @@ NVD API key is sent only in the request header.
 score date, and retrieval provenance, or an explicit missing-score result.
 Malformed or unavailable responses raise `EPSSError`.
 
+## CISA KEV intelligence
+
+`reachgate.intelligence.kev.get_kev(cve_id)` retrieves and validates the full
+CISA catalog, returning a match or non-match with catalog version, release time
+and retrieval provenance. Catalogs released more than 30 days ago are rejected
+by default; callers can override `max_catalog_age` with a `timedelta`. Release
+age is a conservative freshness check, not proof the feed is up to date.
+Invalid, stale or unavailable catalogs raise `KEVError`.
+
 ## Checks
 
 Run the test suite, static type checker, and lint checks from the repository root:
