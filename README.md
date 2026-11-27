@@ -106,6 +106,19 @@ by default; callers can override `max_catalog_age` with a `timedelta`. Release
 age is a conservative freshness check, not proof the feed is up to date.
 Invalid, stale or unavailable catalogs raise `KEVError`.
 
+## PyPI registry lookup
+
+`riskoutpost.intelligence.pypi.PyPIRegistry` implements the `PackageRegistry`
+contract and can be called without MCP or CrewAI. `get_project(name)` returns
+the normalized project name, existence, releases and retrieval provenance.
+Each release is marked available only when PyPI lists at least one non-yanked
+distribution file; this does not establish compatibility with a given platform.
+`check_version(dependency, version)` checks whether a release exists using
+PEP 440 comparison, including yanked or fileless releases; callers must check
+availability separately before treating it as installable. Invalid inputs
+raise `ValueError`; invalid, unavailable or oversized responses raise
+`PyPIError`. Responses are limited to 16 MiB and use the provider timeout.
+
 ## Intelligence cache
 
 `riskoutpost.intelligence.cache.IntelligenceCache` offers cached versions of

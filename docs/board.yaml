@@ -117,10 +117,11 @@ tasks:
       - "Approved by user and marked Done."
 
   - id: ARCH-03-07
-    state: Refinement
+    state: In Review
     title: Verify PyPI package versions
     description: Expose PyPI package existence and available versions through a bounded tool or suitable MCP integration, compatible with the ecosystem-neutral PackageRegistry contract and usable independently by deterministic version validation. Add tests for existing and missing packages, malformed responses, and registry unavailability.
-    llm-comments: []
+    llm-comments:
+      - "Implemented a bounded direct PyPI JSON registry adapter with normalized project lookup, release availability and provenance, and a typed PackageRegistry check. Assumptions: a release exists even if all files are yanked or absent; availability requires a non-yanked file but does not establish platform compatibility. Invalid metadata and provider failures are explicit errors. Validation: 146 tests, mypy, Ruff lint and Python formatting passed; public requests and packaging lookups succeeded."
 
   - id: ARCH-03-08
     state: Refinement

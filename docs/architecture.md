@@ -167,7 +167,7 @@ tests/
 
 Keep domain and policy code independent of CrewAI, Streamlit, and external API clients. Adapters translate external contracts into domain types; orchestration composes those ports without embedding policy in prompts.
 
-The ecosystem-neutral contracts in `riskoutpost.domain.ports` define dependency inventory, registry lookup, candidate-version validation, and reachability analysis. Inventory selects one adapter by ecosystem per invocation; only Python/PyPI is currently supported, and unknown ecosystems fail explicitly. Future ecosystems should supply their own adapters and version rules rather than reuse Python normalization or comparison. The registry, version-validation, and reachability interfaces describe future integration points, not implemented services or selection mechanisms. Whether to support multiple ecosystems in one run is deferred; separate invocations can be considered when other adapters exist.
+The ecosystem-neutral contracts in `riskoutpost.domain.ports` define dependency inventory, registry lookup, candidate-version validation, and reachability analysis. Inventory selects one adapter by ecosystem per invocation; only Python/PyPI is currently supported, and unknown ecosystems fail explicitly. The independent PyPI registry adapter implements `PackageRegistry`; registry adapter selection remains future work. Future ecosystems should supply their own adapters and version rules rather than reuse Python normalization or comparison. Version-validation and reachability interfaces describe future integration points, not implemented services or selection mechanisms. Whether to support multiple ecosystems in one run is deferred; separate invocations can be considered when other adapters exist.
 
 ## 9. Delivery sequence
 
