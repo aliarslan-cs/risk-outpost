@@ -73,10 +73,11 @@ tasks:
       - "Implemented independent NVD CVSS lookup with pagination, per-metric source and provenance, and explicit missing-record, unavailable, and rate-limit outcomes. Assumption: rate limits are surfaced without automatic retry. Validation: 12 focused tests passed, mypy and Ruff passed."
 
   - id: ARCH-03-04
-    state: Refinement
+    state: In Review
     title: Integrate FIRST EPSS scores
     description: Implement an independently callable typed Python tool for FIRST EPSS scores and retrieval dates, without depending on CrewAI or MCP. Validate response data and test missing CVEs, malformed responses, timeouts, and provider failures. Make it suitable for the shared intelligence MCP server.
-    llm-comments: []
+    llm-comments:
+      - "Implemented independent FIRST EPSS lookup with score date, retrieval provenance, explicit missing results and provider errors. Assumption: a single-CVE query must return at most one complete matching row. Validation: 13 focused tests, mypy and Ruff passed; public FIRST response schema checked."
 
   - id: ARCH-03-05
     state: Refinement

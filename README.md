@@ -87,6 +87,12 @@ match without CVSS data. Provider errors raise `NVDError`; rate limits raise
 `NVDRateLimitError` and are not retried automatically. The configured optional
 NVD API key is sent only in the request header.
 
+## FIRST EPSS intelligence
+
+`reachgate.intelligence.epss.get_score(cve_id)` returns a score, percentile,
+score date, and retrieval provenance, or an explicit missing-score result.
+Malformed or unavailable responses raise `EPSSError`.
+
 ## Checks
 
 Run the test suite, static type checker, and lint checks from the repository root:
