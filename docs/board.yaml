@@ -105,13 +105,14 @@ tasks:
     llm-comments: []
 
   - id: ARCH-03-06
-    state: In Review
+    state: Done
     title: Add independent intelligence caching
     description: Implement a reusable cache for OSV, NVD, FIRST EPSS, and CISA KEV results with configurable expiry, cache age, and explicit retrieval failures. Default to 60 minutes. Preserve provider freshness checks and test cache hits, expiry, and refresh failures independently of MCP and run orchestration.
     llm-comments:
       - "Blocked: per-run source status, cache age and incomplete-evidence enforcement require an actual run orchestration and tool-integration boundary, which are not implemented (ARCH-04-01 and ARCH-03-14 remain in Refinement). Provider functions alone do not define required sources, aggregate failures across multiple lookups, or populate run metadata. No implementation validation attempted; please prioritize those dependencies or specify an approved interim run/cache integration contract before unblocking."
       - "User approved splitting standalone caching from per-run reporting; the latter is tracked by ARCH-03-15."
       - "Implemented independent bounded in-memory caching for all four providers with configurable TTL, cache age, isolated results, explicit provider errors, and separate KEV catalog freshness checks. Assumptions: cache instances are process-local; expired data is not returned on refresh failure; 0 disables caching. Validation: 105 tests, mypy, Ruff lint and Python formatting passed."
+      - "Approved by user and marked Done."
 
   - id: ARCH-03-07
     state: Refinement
