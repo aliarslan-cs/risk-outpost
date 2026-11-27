@@ -118,6 +118,41 @@ CISA catalog release freshness is also checked on cache hits. Cache contents do
 not persist across processes. Per-run status and completeness integration is
 future work.
 
+## Intelligence MCP server
+
+The MCP server exposes only OSV, NVD, FIRST EPSS and CISA KEV lookups over
+local stdio:
+
+```powershell
+python -m riskoutpost.intelligence.mcp_server
+```
+
+Configure an MCP client to launch that command using the project environment.
+For example, use the following server entry, replacing `python` with the
+environment's interpreter path when necessary:
+
+```json
+{
+  "command": "python",
+  "args": ["-m", "riskoutpost.intelligence.mcp_server"]
+}
+```
+
+It exposes `query_osv` (with a `dependency` object), `get_nvd_cvss`,
+`get_epss_score`, and `get_kev_status` (each with a `cve_id`). Results retain
+provider evidence and provenance; an empty or missing result is distinct from
+an MCP tool error, which means evidence is unavailable. The server calls
+providers directly; it does not yet apply the independent cache or aggregate
+run-level evidence status. `query_osv` accepts the dependency fields `name`,
+`ecosystem`, `version`, `is_direct`, and optional `scope`.
+
+The NVD key stays in server-side configuration and is not a tool argument.
+Only launch the server for trusted clients: stdio provides process-local access,
+not independent user authentication. The server exposes no HTTP transport,
+repository access, arbitrary URLs, or shell tools. OSV requests disclose package
+names, ecosystems and versions to OSV; CVE lookups disclose CVE IDs to their
+respective providers.
+
 ## Checks
 
 Run the test suite, static type checker, and lint checks from the repository root:

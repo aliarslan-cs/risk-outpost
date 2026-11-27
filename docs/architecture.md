@@ -54,6 +54,10 @@ Provides separate use cases for CI evaluation and asynchronous triage. It valida
 
 Expose OSV.dev, NVD 2.0, FIRST EPSS, and CISA KEV through one RiskOutpost intelligence MCP server. This server is a thin transport adapter over independently callable, typed Python tools: it must not duplicate provider logic or contain policy decisions. Reuse the existing OSV adapter; implement the other provider tools independently of CrewAI and MCP. The server translates their validated evidence and explicit errors into MCP responses, with credentials held in server-side configuration.
 
+The implemented server uses local stdio only and exposes four provider tools.
+It calls the independent providers directly; cache and per-run completeness
+integration remain separate from this transport.
+
 Expose dependency inventory, registry lookup, repository inspection, and static analysis separately as approved tools for agents; they are outside the intelligence server's scope. Reuse the existing inventory adapter. Connect a read-only Git/GitHub MCP server for repository inspection; select and verify its capabilities during implementation rather than assuming a particular server is available.
 
 See [MCP and tool research](./mcp-research.md) for conditional candidates, direct-tool fallbacks, and verification gaps.

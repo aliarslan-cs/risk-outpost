@@ -99,10 +99,11 @@ tasks:
       - "Approved by user and marked Done."
 
   - id: ARCH-03-14
-    state: Refinement
+    state: In Review
     title: Expose intelligence tools through one MCP server
     description: Implement one thin RiskOutpost MCP server exposing the existing OSV adapter and the independent NVD, FIRST EPSS, and CISA KEV tools to CrewAI. Keep provider logic, validated evidence, and errors independently callable from Python without CrewAI or MCP; do not duplicate policy or provider logic. Keep credentials server-side, restrict exposed tools and transport, and document setup. Test each tool through MCP against direct calls, including provenance, invalid inputs, timeouts, provider failures, and explicit incomplete results.
-    llm-comments: []
+    llm-comments:
+      - "Implemented a stdio-only MCP server with four strictly validated provider tools, structured evidence and explicit errors; credentials remain server-side. Assumptions: only trusted local clients may launch the server; direct provider calls are used rather than the separate cache, with per-run integration deferred to ARCH-03-15. Validation: 24 MCP contract tests, including a real stdio client; 128 tests passed before the final rate-limit case, mypy and Ruff passed. No live provider requests or CrewAI integration were tested."
 
   - id: ARCH-03-06
     state: Done
