@@ -82,11 +82,12 @@ tasks:
       - "Approved by user and marked Done."
 
   - id: ARCH-03-05
-    state: In Review
+    state: Done
     title: Integrate the CISA KEV feed
     description: Implement an independently callable typed Python tool for CISA KEV matches and feed provenance, without depending on CrewAI or MCP. Record retrieval time and test matches, non-matches, stale or invalid data, and refresh failures. Make it suitable for the shared intelligence MCP server.
     llm-comments:
       - "Implemented independent CISA KEV lookup with catalog version, release time, retrieval provenance, complete-feed validation and explicit refresh errors. Assumption: catalog release age over 30 days is stale by default; callers can override the window, and release age does not prove upstream freshness. Validation: 15 focused tests, mypy and Ruff passed; public CISA feed schema checked."
+      - "Approved by user and marked Done."
 
   - id: ARCH-03-14
     state: Refinement
