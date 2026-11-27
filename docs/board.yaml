@@ -74,11 +74,12 @@ tasks:
       - "Approved by user and marked Done."
 
   - id: ARCH-03-04
-    state: In Review
+    state: Done
     title: Integrate FIRST EPSS scores
     description: Implement an independently callable typed Python tool for FIRST EPSS scores and retrieval dates, without depending on CrewAI or MCP. Validate response data and test missing CVEs, malformed responses, timeouts, and provider failures. Make it suitable for the shared intelligence MCP server.
     llm-comments:
       - "Implemented independent FIRST EPSS lookup with score date, retrieval provenance, explicit missing results and provider errors. Assumption: a single-CVE query must return at most one complete matching row. Validation: 13 focused tests, mypy and Ruff passed; public FIRST response schema checked."
+      - "Approved by user and marked Done."
 
   - id: ARCH-03-05
     state: In Review
