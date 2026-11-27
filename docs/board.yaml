@@ -66,11 +66,12 @@ tasks:
       - "Approved by user and marked Done."
 
   - id: ARCH-03-03
-    state: In Review
+    state: Done
     title: Integrate NVD CVSS metadata
     description: Implement an independently callable typed Python tool for NVD 2.0 CVSS data and source provenance, without depending on CrewAI or MCP. Handle pagination, rate limits, absent matches, and provider errors explicitly and add mocked contract tests. Make it suitable for the shared intelligence MCP server.
     llm-comments:
       - "Implemented independent NVD CVSS lookup with pagination, per-metric source and provenance, and explicit missing-record, unavailable, and rate-limit outcomes. Assumption: rate limits are surfaced without automatic retry. Validation: 12 focused tests passed, mypy and Ruff passed."
+      - "Approved by user and marked Done."
 
   - id: ARCH-03-04
     state: In Review
