@@ -35,6 +35,10 @@ dependencies. The subsequent MVP decision is to expose the four independent
 OSV, NVD, EPSS, and KEV Python tools through one thin RiskOutpost MCP server.
 Python workflows can call those tools directly without CrewAI or MCP; the server
 must preserve their validated evidence and errors without duplicating logic.
+The repository implementation subsequently selected a scoped local Git reader
+and private GitHub MCP v2.3.0 subprocess; see the
+[setup and trust boundaries](../README.md#repository-mcp-server). Private and
+forked GitHub access still require integration validation.
 
 | Capability | Candidate and documented scope | MVP recommendation and gaps |
 |---|---|---|

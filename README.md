@@ -166,6 +166,47 @@ repository access, arbitrary URLs, or shell tools. OSV requests disclose package
 names, ecosystems and versions to OSV; CVE lookups disclose CVE IDs to their
 respective providers.
 
+## Repository MCP server
+
+The scoped repository server exposes `read_local_file`, `list_local_directory`,
+`read_remote_path`, and `get_remote_commit` over stdio. A trusted launcher must
+authorize the caller, repository, checkout and full commit SHA before starting
+one server per scope. Stdio is not user authentication. Do not let agents
+choose launch arguments or access the upstream server or credential.
+
+Install the official [GitHub MCP server](https://github.com/github/github-mcp-server)
+v2.3.0 from its verified release, and supply its absolute executable path.
+For the Windows x64 release archive, the SHA-256 is
+`15b658171f82622975f9d72037c7ad1ce8a5124cd1d516925c19c908a5b646d8`;
+the extracted executable's SHA-256 is
+`69f1ad367f0404e6e193520b18821f49e7d6eb4a3dfad8288cc6b12ca826a3e4`.
+The operator must verify the executable before launch; capability checks do not
+establish binary authenticity. Supply a short-lived, repository-scoped GitHub
+read token in server-side `RISKOUTPOST_GITHUB_TOKEN`, not in agent tool inputs.
+
+```powershell
+python -m riskoutpost.repository.mcp_server --root C:\path\to\checkout `
+  --owner OWNER --repository REPOSITORY --commit FULL_LOWERCASE_COMMIT_SHA `
+  --github-mcp-server C:\path\to\github-mcp-server.exe
+```
+
+The checkout must be the Git root at the authorized commit. Local operations
+read committed Git objects, not uncommitted or untracked workspace files, and
+do not follow symlinks or submodules. Remote operations pass the fixed
+repository and SHA to a private upstream process with read-only mode and only
+two tools enabled; its resources and other tools are not exposed. Remote file
+contents are embedded MCP resources inside the returned `content` field; directory
+results are JSON text. Missing paths, binary content, resource links, potentially
+truncated GitHub listings (1,000 entries), failures and oversized results are
+errors. Results are limited to 1 MiB after serialization, and each Git or
+GitHub lookup has a 15-second timeout. The upstream process and MCP client may
+buffer responses before this limit is checked; use process-level resource limits
+for untrusted or large repositories. GitHub API calls disclose the repository,
+commit and requested paths to GitHub. Repository data and tool output are
+untrusted. Use a Git version supporting `GIT_NO_LAZY_FETCH` and isolate the
+checkout and Git metadata in a read-only environment. CrewAI connection and
+service-level authorization are future work.
+
 ## Checks
 
 Run the test suite, static type checker, and lint checks from the repository root:

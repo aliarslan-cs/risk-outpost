@@ -125,10 +125,11 @@ tasks:
       - "Approved by user and marked Done."
 
   - id: ARCH-03-08
-    state: Refinement
+    state: In Review
     title: Add read-only repository access
     description: Provide CrewAI read-only access to the checked-out CI workspace and remote repository and commit inspection using a suitable Git/GitHub MCP server. Verify its capabilities and restrict exposed tools to the authorized repository and commit; test authorization failures and verify analysis has no write operations.
-    llm-comments: []
+    llm-comments:
+      - "Implemented a scoped stdio repository MCP proxy using committed local Git objects and a private read-only GitHub MCP v2.3.0 subprocess. Assumptions: a trusted launcher authorizes and fixes the checkout, repository, commit and verified binary; local reads exclude uncommitted files; stdio is not user authentication. Validation: 158 tests, mypy, Ruff lint and Python formatting passed; verified the actual pinned upstream allowlist, offline stdio launch, and file, directory, commit and denial responses against a local GitHub API stub. No live private/fork requests or CrewAI integration were tested. Whole-repository Ruff formatting also reports a pre-existing unrelated agent Markdown file."
 
   - id: ARCH-03-09
     state: Refinement
