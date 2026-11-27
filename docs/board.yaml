@@ -90,12 +90,13 @@ tasks:
       - "Approved by user and marked Done."
 
   - id: RENAME-001
-    state: In Review
+    state: Done
     title: Rename the project to "RiskOutpost"
     description: >-
       RiskOutpost it is—a strong fit for the defensive-boundary idea. Tagline: “Assess dependency risk before it reaches production.” The availability check was preliminary, not trademark clearance.     update documentation to reflect the new project name and tagline.     update code references to reflect the new project name and tagline
     llm-comments:
       - "Renamed the distribution, Python package, imports, settings prefix, documentation and board references to RiskOutpost; added the tagline. Assumption: legacy names are not supported. Validation: editable install, 99 tests, mypy, Ruff lint and Python formatting passed; built wheel included RiskOutpost modules and excluded the old package."
+      - "Approved by user and marked Done."
 
   - id: ARCH-03-14
     state: Refinement
