@@ -2,10 +2,10 @@
 
 from pathlib import Path
 
-from reachgate.analysis import python_inventory
-from reachgate.analysis.python_inventory import InventoryError as InventoryError
-from reachgate.domain.models import DependencyRecord
-from reachgate.domain.ports import DependencyInventory
+from riskoutpost.analysis import python_inventory
+from riskoutpost.analysis.python_inventory import InventoryError as InventoryError
+from riskoutpost.domain.models import DependencyRecord
+from riskoutpost.domain.ports import DependencyInventory
 
 _INVENTORIES: dict[str, DependencyInventory] = {
     "PyPI": python_inventory.inventory_dependencies,

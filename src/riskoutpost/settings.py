@@ -15,10 +15,10 @@ class PolicyAction(StrEnum):
 
 
 class Settings(BaseSettings):
-    """Load validated ReachGate settings from REACHGATE_-prefixed variables."""
+    """Load validated RiskOutpost settings from RISKOUTPOST_-prefixed variables."""
 
     model_config = SettingsConfigDict(
-        env_prefix="REACHGATE_",
+        env_prefix="RISKOUTPOST_",
         case_sensitive=False,
         env_file=".env",
         env_file_encoding="utf-8",

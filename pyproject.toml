@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "reachgate"
+name = "riskoutpost"
 version = "0.1.0"
 description = "Dual-mode CVE triage and reachability remediation system"
 readme = "README.md"
@@ -25,6 +25,7 @@ dev = [
 
 [tool.setuptools.packages.find]
 where = ["src"]
+namespaces = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

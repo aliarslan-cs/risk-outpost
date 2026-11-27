@@ -8,8 +8,8 @@ from urllib.request import Request, urlopen
 
 from pydantic import AnyHttpUrl, BaseModel, Field, ValidationError, field_validator
 
-from reachgate.domain.models import DomainModel, EvidenceProvenance, KevEvidence
-from reachgate.settings import get_settings
+from riskoutpost.domain.models import DomainModel, EvidenceProvenance, KevEvidence
+from riskoutpost.settings import get_settings
 
 _FEED_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 _CVE_ID = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}")

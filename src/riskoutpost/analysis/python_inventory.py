@@ -9,7 +9,7 @@ from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
-from reachgate.domain.models import DependencyRecord, DependencyScope
+from riskoutpost.domain.models import DependencyRecord, DependencyScope
 
 
 class InventoryError(ValueError):

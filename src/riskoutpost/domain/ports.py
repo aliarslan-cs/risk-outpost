@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Protocol
 
-from reachgate.domain.models import (
+from riskoutpost.domain.models import (
     AdvisoryEvidence,
     CandidateFix,
     DependencyRecord,

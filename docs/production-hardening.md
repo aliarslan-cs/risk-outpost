@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-ReachGate is being built as an agentic AI cohort project. The current delivery target is a demonstrable, testable MVP, not a production service. Production deployment, scale, and operational readiness are intentionally deferred and should be planned separately before using ReachGate broadly or with sensitive repositories.
+RiskOutpost is being built as an agentic AI cohort project. The current delivery target is a demonstrable, testable MVP, not a production service. Production deployment, scale, and operational readiness are intentionally deferred and should be planned separately before using RiskOutpost broadly or with sensitive repositories.
 
 This document records follow-up areas; it does not add requirements to the cohort implementation backlog.
 
@@ -13,7 +13,7 @@ Deferring production readiness does not mean deferring the controls required for
 - CI analysis uses read-only repository permissions and does not expose write credentials to pull-request code.
 - Candidate changes run in a disposable, resource-limited environment without production secrets.
 - Agent output cannot determine the final gate status or perform arbitrary commands or GitHub writes.
-- A human explicitly approves remediation PR creation; ReachGate does not auto-merge.
+- A human explicitly approves remediation PR creation; RiskOutpost does not auto-merge.
 - Incomplete intelligence and uncertain reachability are reported explicitly, not treated as a clean result.
 
 ## Deferred production-readiness work

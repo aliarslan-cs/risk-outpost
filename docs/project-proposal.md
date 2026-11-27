@@ -1,9 +1,11 @@
-# Project Proposal: ReachGate — Dual-Mode CVE Triage & Reachability Remediation System
+# Project Proposal: RiskOutpost — Dual-Mode CVE Triage & Reachability Remediation System
+
+**Assess dependency risk before it reaches production.**
 
 ## Problem & Differentiation
 Automated dependency bots like Renovate and Dependabot generate asynchronous version-bump pull requests (PRs) based primarily on manifest presence and static severity scores. This causes high alert fatigue from unreachable or unexploited Common Vulnerabilities and Exposures (CVEs), while providing no inline verification when developers are actively merging code and already know a patch exists.
 
-**ReachGate** is a **dual-mode CVE Triage, Reachability & Build-Gate Remediation System** built with **CrewAI** that operates both **asynchronously** (prioritizing backlog CVEs and preparing verified patch PRs) and **inline inside CI/CD builds** (checking pre-merge changes, validating developer-supplied or discovered fix versions, and enforcing exploit-aware merge policies).
+**RiskOutpost** is a **dual-mode CVE Triage, Reachability & Build-Gate Remediation System** built with **CrewAI** that operates both **asynchronously** (prioritizing backlog CVEs and preparing verified patch PRs) and **inline inside CI/CD builds** (checking pre-merge changes, validating developer-supplied or discovered fix versions, and enforcing exploit-aware merge policies).
 
 ## System Architecture & Agent Tooling
 Agents fetch data dynamically via custom tools and Model Context Protocol (MCP) servers at runtime rather than relying on static prompt context:

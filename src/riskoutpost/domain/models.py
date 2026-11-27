@@ -1,4 +1,4 @@
-"""Validated domain contracts shared by ReachGate workflows."""
+"""Validated domain contracts shared by RiskOutpost workflows."""
 
 from datetime import date, datetime
 from enum import StrEnum

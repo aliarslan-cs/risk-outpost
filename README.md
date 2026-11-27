@@ -1,6 +1,8 @@
-# ReachGate
+# RiskOutpost
 
-ReachGate is a defensive dependency-triage project that combines vulnerability
+**Assess dependency risk before it reaches production.**
+
+RiskOutpost is a defensive dependency-triage project that combines vulnerability
 intelligence, repository reachability analysis, and deterministic remediation
 policy for CI and asynchronous triage.
 
@@ -25,7 +27,7 @@ source .venv/bin/activate
 
 ## Configuration
 
-Settings are validated from `REACHGATE_`-prefixed environment variables and a
+Settings are validated from `RISKOUTPOST_`-prefixed environment variables and a
 `.env` file in the working directory. Create a local file from the template:
 
 ```powershell
@@ -36,21 +38,23 @@ Process environment variables take precedence over values in `.env`, so CI and
 secret managers can inject credentials without writing them to disk. The `.env`
 file is git-ignored; never commit tokens or put them in prompts or logs.
 
+The name's availability check was preliminary and is not trademark clearance.
+
 | Setting | Default | Description |
 |---|---:|---|
-| `REACHGATE_EPSS_THRESHOLD` | `0.1` | Initial cohort threshold; tune per repository policy. |
-| `REACHGATE_STRICT_UNKNOWN_EVIDENCE` | `false` | Warn on unknown evidence by default; set true for strict handling. |
-| `REACHGATE_MAJOR_VERSION_POLICY` | `warn` | Action for major-version changes: `warn` or `block`. |
-| `REACHGATE_TEST_FAILURE_POLICY` | `block` | Action when regression tests fail: `warn` or `block`. |
-| `REACHGATE_PROVIDER_TIMEOUT_SECONDS` | `10` | Per-request timeout, from greater than 0 through 120 seconds. |
-| `REACHGATE_CACHE_TTL_SECONDS` | `3600` | Evidence cache lifetime, from 0 through 86400 seconds. |
-| `REACHGATE_TEST_TIMEOUT_SECONDS` | `600` | Candidate test limit, from 1 through 3600 seconds. |
-| `REACHGATE_NVD_API_KEY` | unset | Optional NVD API credential. |
-| `REACHGATE_GITHUB_TOKEN` | unset | Optional GitHub integration credential. |
+| `RISKOUTPOST_EPSS_THRESHOLD` | `0.1` | Initial cohort threshold; tune per repository policy. |
+| `RISKOUTPOST_STRICT_UNKNOWN_EVIDENCE` | `false` | Warn on unknown evidence by default; set true for strict handling. |
+| `RISKOUTPOST_MAJOR_VERSION_POLICY` | `warn` | Action for major-version changes: `warn` or `block`. |
+| `RISKOUTPOST_TEST_FAILURE_POLICY` | `block` | Action when regression tests fail: `warn` or `block`. |
+| `RISKOUTPOST_PROVIDER_TIMEOUT_SECONDS` | `10` | Per-request timeout, from greater than 0 through 120 seconds. |
+| `RISKOUTPOST_CACHE_TTL_SECONDS` | `3600` | Evidence cache lifetime, from 0 through 86400 seconds. |
+| `RISKOUTPOST_TEST_TIMEOUT_SECONDS` | `600` | Candidate test limit, from 1 through 3600 seconds. |
+| `RISKOUTPOST_NVD_API_KEY` | unset | Optional NVD API credential. |
+| `RISKOUTPOST_GITHUB_TOKEN` | unset | Optional GitHub integration credential. |
 
 ## Dependency inventory
 
-`reachgate.analysis.inventory.inventory_dependencies(path, ecosystem="PyPI")`
+`riskoutpost.analysis.inventory.inventory_dependencies(path, ecosystem="PyPI")`
 selects the PyPI inventory adapter. The ecosystem argument defaults to `PyPI`
 for compatibility; unsupported ecosystem names raise
 `UnsupportedEcosystemError`. Each call selects one ecosystem. The PyPI adapter accepts a
@@ -59,7 +63,7 @@ use the adjacent `pyproject.toml` to identify direct dependencies and traverse
 their dependency graph. Standalone manifests must use exact `==` pins; they
 cannot identify transitive dependencies. Requirements-file entries are treated
 as direct with unknown scope because that format does not encode either fact.
-The Python-specific implementation is in `reachgate.analysis.python_inventory`.
+The Python-specific implementation is in `riskoutpost.analysis.python_inventory`.
 
 The inventory is conservative: environment markers, requested extras, non-PyPI
 sources, included requirements, multiple locked versions, and unsupported
@@ -70,7 +74,7 @@ production-relevant scope.
 
 ## OSV advisory intelligence
 
-`reachgate.intelligence.osv.query_advisories(dependency)` queries OSV.dev for
+`riskoutpost.intelligence.osv.query_advisories(dependency)` queries OSV.dev for
 one normalized dependency, sending its name, ecosystem, and version to OSV.dev
 using the configured provider timeout. Results retain
 advisory identifiers, aliases, matching package versions and ordered range events,
@@ -81,7 +85,7 @@ malformed responses raise `OSVError` instead.
 
 ## NVD CVSS intelligence
 
-`reachgate.intelligence.nvd.get_cvss(cve_id)` retrieves CVSS metrics with their
+`riskoutpost.intelligence.nvd.get_cvss(cve_id)` retrieves CVSS metrics with their
 sources and retrieval provenance. A result distinguishes an absent CVE from a
 match without CVSS data. Provider errors raise `NVDError`; rate limits raise
 `NVDRateLimitError` and are not retried automatically. The configured optional
@@ -89,13 +93,13 @@ NVD API key is sent only in the request header.
 
 ## FIRST EPSS intelligence
 
-`reachgate.intelligence.epss.get_score(cve_id)` returns a score, percentile,
+`riskoutpost.intelligence.epss.get_score(cve_id)` returns a score, percentile,
 score date, and retrieval provenance, or an explicit missing-score result.
 Malformed or unavailable responses raise `EPSSError`.
 
 ## CISA KEV intelligence
 
-`reachgate.intelligence.kev.get_kev(cve_id)` retrieves and validates the full
+`riskoutpost.intelligence.kev.get_kev(cve_id)` retrieves and validates the full
 CISA catalog, returning a match or non-match with catalog version, release time
 and retrieval provenance. Catalogs released more than 30 days ago are rejected
 by default; callers can override `max_catalog_age` with a `timedelta`. Release

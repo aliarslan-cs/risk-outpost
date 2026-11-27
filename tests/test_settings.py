@@ -6,7 +6,7 @@ from shutil import copyfile
 import pytest
 from pydantic import ValidationError
 
-from reachgate.settings import PolicyAction, Settings
+from riskoutpost.settings import PolicyAction, Settings
 
 
 def test_settings_provide_documented_safe_defaults(
@@ -16,10 +16,10 @@ def test_settings_provide_documented_safe_defaults(
     """Use explicit prototype defaults for thresholds and degraded behavior."""
     monkeypatch.chdir(tmp_path)
     for name in (
-        "REACHGATE_EPSS_THRESHOLD",
-        "REACHGATE_STRICT_UNKNOWN_EVIDENCE",
-        "REACHGATE_MAJOR_VERSION_POLICY",
-        "REACHGATE_TEST_FAILURE_POLICY",
+        "RISKOUTPOST_EPSS_THRESHOLD",
+        "RISKOUTPOST_STRICT_UNKNOWN_EVIDENCE",
+        "RISKOUTPOST_MAJOR_VERSION_POLICY",
+        "RISKOUTPOST_TEST_FAILURE_POLICY",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -37,9 +37,9 @@ def test_settings_read_prefixed_environment_variables(
 ) -> None:
     """Allow deployments and CI to override validated configuration."""
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("REACHGATE_EPSS_THRESHOLD", "0.35")
-    monkeypatch.setenv("REACHGATE_STRICT_UNKNOWN_EVIDENCE", "true")
-    monkeypatch.setenv("REACHGATE_MAJOR_VERSION_POLICY", "block")
+    monkeypatch.setenv("RISKOUTPOST_EPSS_THRESHOLD", "0.35")
+    monkeypatch.setenv("RISKOUTPOST_STRICT_UNKNOWN_EVIDENCE", "true")
+    monkeypatch.setenv("RISKOUTPOST_MAJOR_VERSION_POLICY", "block")
 
     settings = Settings()
 
@@ -54,9 +54,9 @@ def test_settings_read_dotenv_file(
 ) -> None:
     """Load local configuration from .env in the working directory."""
     dotenv = tmp_path / ".env"
-    dotenv.write_text("REACHGATE_EPSS_THRESHOLD=0.42\n", encoding="utf-8")
+    dotenv.write_text("RISKOUTPOST_EPSS_THRESHOLD=0.42\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("REACHGATE_EPSS_THRESHOLD", raising=False)
+    monkeypatch.delenv("RISKOUTPOST_EPSS_THRESHOLD", raising=False)
 
     assert Settings().epss_threshold == 0.42
 
@@ -67,9 +67,9 @@ def test_environment_variables_override_dotenv(
 ) -> None:
     """Prefer process environment values over local dotenv values."""
     dotenv = tmp_path / ".env"
-    dotenv.write_text("REACHGATE_EPSS_THRESHOLD=0.42\n", encoding="utf-8")
+    dotenv.write_text("RISKOUTPOST_EPSS_THRESHOLD=0.42\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("REACHGATE_EPSS_THRESHOLD", "0.75")
+    monkeypatch.setenv("RISKOUTPOST_EPSS_THRESHOLD", "0.75")
 
     assert Settings().epss_threshold == 0.75
 
@@ -93,10 +93,10 @@ def test_example_env_is_a_valid_local_configuration(
 @pytest.mark.parametrize(
     ("name", "value"),
     [
-        ("REACHGATE_EPSS_THRESHOLD", "1.1"),
-        ("REACHGATE_PROVIDER_TIMEOUT_SECONDS", "0"),
-        ("REACHGATE_MAJOR_VERSION_POLICY", "ignore"),
-        ("REACHGATE_STRICT_UNKNOWN_EVIDENCE", "not-a-bool"),
+        ("RISKOUTPOST_EPSS_THRESHOLD", "1.1"),
+        ("RISKOUTPOST_PROVIDER_TIMEOUT_SECONDS", "0"),
+        ("RISKOUTPOST_MAJOR_VERSION_POLICY", "ignore"),
+        ("RISKOUTPOST_STRICT_UNKNOWN_EVIDENCE", "not-a-bool"),
     ],
 )
 def test_settings_reject_invalid_environment_values(

@@ -10,7 +10,7 @@ from urllib.request import Request
 import pytest
 from pydantic import SecretStr
 
-from reachgate.intelligence import nvd
+from riskoutpost.intelligence import nvd
 
 CVE = "CVE-2024-1234"
 

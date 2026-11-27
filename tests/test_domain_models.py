@@ -1,4 +1,4 @@
-"""Validation tests for ReachGate domain contracts."""
+"""Validation tests for RiskOutpost domain contracts."""
 
 from datetime import UTC, date, datetime
 from uuid import uuid4
@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
-from reachgate.domain.models import (
+from riskoutpost.domain.models import (
     AdvisoryEvidence,
     CandidateFix,
     CvssEvidence,

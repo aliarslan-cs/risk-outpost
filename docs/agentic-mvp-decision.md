@@ -4,7 +4,7 @@
 
 For the agentic AI cohort MVP, CrewAI will lead the workflow: agents will invoke
 tools to gather vulnerability intelligence, inspect repositories, investigate
-reachability, and explain findings. A single ReachGate intelligence MCP server
+reachability, and explain findings. A single RiskOutpost intelligence MCP server
 exposes independent Python tools for OSV, NVD, FIRST EPSS, and CISA KEV.
 Prefer suitable existing tools and MCP integrations for other capabilities.
 

@@ -9,8 +9,8 @@ from urllib.request import Request, urlopen
 
 from pydantic import AnyHttpUrl, BaseModel, Field, ValidationError
 
-from reachgate.domain.models import CvssEvidence, DomainModel, EvidenceProvenance
-from reachgate.settings import get_settings
+from riskoutpost.domain.models import CvssEvidence, DomainModel, EvidenceProvenance
+from riskoutpost.settings import get_settings
 
 _API_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 _CVE_ID = re.compile(r"^CVE-[0-9]{4}-[0-9]{4,}$")

@@ -1,8 +1,8 @@
-# ReachGate Architecture
+# RiskOutpost Architecture
 
 ## 1. Purpose and scope
 
-ReachGate is a defensive dependency-triage system with two entry points: asynchronous backlog triage and an inline CI/CD gate. It combines advisory and exploitation intelligence with repository reachability evidence, then applies deterministic remediation and policy checks.
+RiskOutpost is a defensive dependency-triage system with two entry points: asynchronous backlog triage and an inline CI/CD gate. It combines advisory and exploitation intelligence with repository reachability evidence, then applies deterministic remediation and policy checks.
 
 This architecture elaborates the [project proposal](./project-proposal.md) and [agentic MVP decision](./agentic-mvp-decision.md). The initial release should prioritize a trustworthy CI gate and auditable findings before enabling automated remediation.
 
@@ -52,7 +52,7 @@ Provides separate use cases for CI evaluation and asynchronous triage. It valida
 
 ### CrewAI tools and MCP integrations
 
-Expose OSV.dev, NVD 2.0, FIRST EPSS, and CISA KEV through one ReachGate intelligence MCP server. This server is a thin transport adapter over independently callable, typed Python tools: it must not duplicate provider logic or contain policy decisions. Reuse the existing OSV adapter; implement the other provider tools independently of CrewAI and MCP. The server translates their validated evidence and explicit errors into MCP responses, with credentials held in server-side configuration.
+Expose OSV.dev, NVD 2.0, FIRST EPSS, and CISA KEV through one RiskOutpost intelligence MCP server. This server is a thin transport adapter over independently callable, typed Python tools: it must not duplicate provider logic or contain policy decisions. Reuse the existing OSV adapter; implement the other provider tools independently of CrewAI and MCP. The server translates their validated evidence and explicit errors into MCP responses, with credentials held in server-side configuration.
 
 Expose dependency inventory, registry lookup, repository inspection, and static analysis separately as approved tools for agents; they are outside the intelligence server's scope. Reuse the existing inventory adapter. Connect a read-only Git/GitHub MCP server for repository inspection; select and verify its capabilities during implementation rather than assuming a particular server is available.
 
@@ -82,8 +82,8 @@ Streamlit presents prioritized findings, evidence provenance, reachability scope
 
 ### CI/CD evaluation
 
-1. A GitHub Actions job invokes ReachGate for the pull-request commit and supplies repository identity, commit SHA, dependency manifests/lockfiles, and optional developer-proposed fixes.
-2. ReachGate validates the request and identifies direct and transitive dependencies from supported lockfiles.
+1. A GitHub Actions job invokes RiskOutpost for the pull-request commit and supplies repository identity, commit SHA, dependency manifests/lockfiles, and optional developer-proposed fixes.
+2. RiskOutpost validates the request and identifies direct and transitive dependencies from supported lockfiles.
 3. CrewAI invokes intelligence, repository, and static-analysis tools to gather advisory, CVSS, EPSS, KEV, and scoped reachability evidence for the target commit. Missing, failed, or inconclusive calls are reported as incomplete or unknown.
 4. The deterministic version gate validates any proposed target against the registry and advisory fixed range.
 5. The policy engine emits `PASS`, `WARN`, or `BLOCK`, with per-finding reasons and an evidence-completeness indicator. CI translates the result to the configured check conclusion and retains the detailed report as an artifact.
@@ -108,7 +108,7 @@ Thresholds and strictness belong in version-controlled repository policy, not ag
 2. The system proposes only registry-verified versions satisfying the advisory range.
 3. For each candidate, a disposable runner applies the change and runs the repository's configured tests. The runner receives no production secrets, uses resource/time limits, and has network access disabled after dependencies are provisioned where feasible.
 4. The console displays evidence, diff, and test results. A human explicitly approves PR creation; approval is scoped to the repository, commit/base, and proposed diff.
-5. A narrowly scoped GitHub integration creates the PR and records its URL and approval in the audit trail. ReachGate never auto-merges.
+5. A narrowly scoped GitHub integration creates the PR and records its URL and approval in the audit trail. RiskOutpost never auto-merges.
 
 ## 5. Decision and finding contracts
 
@@ -126,7 +126,7 @@ Keep raw upstream payloads only as needed for audit/debugging, with retention li
 ## 6. Deployment boundaries and security
 
 - **GitHub Actions:** ephemeral CI caller; provide only the read permissions and short-lived identity needed for the target repository. Do not expose write tokens to PR-controlled code.
-- **ReachGate service:** stateless API and workers; authenticate callers, enforce repository authorization, validate payload sizes, and rate-limit external requests.
+- **RiskOutpost service:** stateless API and workers; authenticate callers, enforce repository authorization, validate payload sizes, and rate-limit external requests.
 - **Analysis/test runner:** isolated disposable container or VM with CPU, memory, process, and wall-clock limits. Do not mount host credentials or Docker sockets. Treat repository files and package build scripts as untrusted.
 - **External APIs and MCP:** run the intelligence server with only the four required provider tools and server-side credentials; restrict its transport and network access. Use approved servers and expose only necessary tools, with outbound allowlisting where practical, timeouts, bounded retries, response-size limits, and explicit source errors. Scope repository tools to the authorized repository and commit and keep them read-only during analysis. Treat repository content and tool responses as untrusted, not instructions.
 - **Secrets and data:** use a managed secret store for API credentials; never place tokens in prompts, traces, CI artifacts, or logs. Minimize and redact source snippets and paths in telemetry.
@@ -141,7 +141,7 @@ Each policy decision should be reproducible from the recorded commit, normalized
 ## 8. Suggested source layout
 
 ```text
-src/reachgate/
+src/riskoutpost/
   api/             # CI and triage request/response contracts
   application/     # CI evaluation and async triage use cases
   domain/          # Findings, evidence, decisions, policy interfaces
@@ -158,7 +158,7 @@ tests/
 
 Keep domain and policy code independent of CrewAI, Streamlit, and external API clients. Adapters translate external contracts into domain types; orchestration composes those ports without embedding policy in prompts.
 
-The ecosystem-neutral contracts in `reachgate.domain.ports` define dependency inventory, registry lookup, candidate-version validation, and reachability analysis. Inventory selects one adapter by ecosystem per invocation; only Python/PyPI is currently supported, and unknown ecosystems fail explicitly. Future ecosystems should supply their own adapters and version rules rather than reuse Python normalization or comparison. The registry, version-validation, and reachability interfaces describe future integration points, not implemented services or selection mechanisms. Whether to support multiple ecosystems in one run is deferred; separate invocations can be considered when other adapters exist.
+The ecosystem-neutral contracts in `riskoutpost.domain.ports` define dependency inventory, registry lookup, candidate-version validation, and reachability analysis. Inventory selects one adapter by ecosystem per invocation; only Python/PyPI is currently supported, and unknown ecosystems fail explicitly. Future ecosystems should supply their own adapters and version rules rather than reuse Python normalization or comparison. The registry, version-validation, and reachability interfaces describe future integration points, not implemented services or selection mechanisms. Whether to support multiple ecosystems in one run is deferred; separate invocations can be considered when other adapters exist.
 
 ## 9. Delivery sequence
 

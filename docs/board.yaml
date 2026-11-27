@@ -1,4 +1,4 @@
-project: ReachGate
+project: RiskOutpost
 valid-states:
   - Refinement
   - Todo
@@ -10,7 +10,7 @@ tasks:
   - id: ARCH-08-01
     state: Done
     title: Scaffold the Python application
-    description: Create the installable src/reachgate package, dependency and tool configuration, test layout, and documented local setup. Add a minimal test and verify the documented install, lint, and test commands work.
+    description: Create the installable src/riskoutpost package, dependency and tool configuration, test layout, and documented local setup. Add a minimal test and verify the documented install, lint, and test commands work.
     llm-comments:
       - "Created the installable package, development tooling configuration, smoke test, and setup instructions. Validation passed: editable install, pytest (1 passed), Ruff, package metadata check, and git diff --check."
       - "Approved by user and marked Done."
@@ -89,10 +89,18 @@ tasks:
       - "Implemented independent CISA KEV lookup with catalog version, release time, retrieval provenance, complete-feed validation and explicit refresh errors. Assumption: catalog release age over 30 days is stale by default; callers can override the window, and release age does not prove upstream freshness. Validation: 15 focused tests, mypy and Ruff passed; public CISA feed schema checked."
       - "Approved by user and marked Done."
 
+  - id: RENAME-001
+    state: In Review
+    title: Rename the project to "RiskOutpost"
+    description: >-
+      RiskOutpost it is—a strong fit for the defensive-boundary idea. Tagline: “Assess dependency risk before it reaches production.” The availability check was preliminary, not trademark clearance.     update documentation to reflect the new project name and tagline.     update code references to reflect the new project name and tagline
+    llm-comments:
+      - "Renamed the distribution, Python package, imports, settings prefix, documentation and board references to RiskOutpost; added the tagline. Assumption: legacy names are not supported. Validation: editable install, 99 tests, mypy, Ruff lint and Python formatting passed; built wheel included RiskOutpost modules and excluded the old package."
+
   - id: ARCH-03-14
     state: Refinement
     title: Expose intelligence tools through one MCP server
-    description: Implement one thin ReachGate MCP server exposing the existing OSV adapter and the independent NVD, FIRST EPSS, and CISA KEV tools to CrewAI. Keep provider logic, validated evidence, and errors independently callable from Python without CrewAI or MCP; do not duplicate policy or provider logic. Keep credentials server-side, restrict exposed tools and transport, and document setup. Test each tool through MCP against direct calls, including provenance, invalid inputs, timeouts, provider failures, and explicit incomplete results.
+    description: Implement one thin RiskOutpost MCP server exposing the existing OSV adapter and the independent NVD, FIRST EPSS, and CISA KEV tools to CrewAI. Keep provider logic, validated evidence, and errors independently callable from Python without CrewAI or MCP; do not duplicate policy or provider logic. Keep credentials server-side, restrict exposed tools and transport, and document setup. Test each tool through MCP against direct calls, including provenance, invalid inputs, timeouts, provider failures, and explicit incomplete results.
     llm-comments: []
 
   - id: ARCH-03-06
@@ -145,7 +153,7 @@ tasks:
 
   - id: ARCH-04-03
     state: Refinement
-    title: Integrate ReachGate with GitHub Actions
+    title: Integrate RiskOutpost with GitHub Actions
     description: Add a reusable GitHub Actions workflow or action that runs the CI command on pull requests, uses read-only permissions, supports forked PRs without exposing secrets, and uploads the structured report as an artifact. Document setup and test the workflow configuration.
     llm-comments: []
 

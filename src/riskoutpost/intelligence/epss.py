@@ -9,8 +9,8 @@ from urllib.request import Request, urlopen
 
 from pydantic import AnyHttpUrl, BaseModel, Field, ValidationError
 
-from reachgate.domain.models import DomainModel, EpssEvidence, EvidenceProvenance
-from reachgate.settings import get_settings
+from riskoutpost.domain.models import DomainModel, EpssEvidence, EvidenceProvenance
+from riskoutpost.settings import get_settings
 
 _API_URL = "https://api.first.org/data/v1/epss"
 

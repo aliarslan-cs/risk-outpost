@@ -13,7 +13,7 @@ def test_inventory_adapter_signature_is_checked(tmp_path: Path, compatible: bool
     source = tmp_path / "adapter.py"
     if compatible:
         adapter = (
-            "from reachgate.analysis.python_inventory import inventory_dependencies as adapter"
+            "from riskoutpost.analysis.python_inventory import inventory_dependencies as adapter"
         )
     else:
         adapter = (
@@ -22,7 +22,7 @@ def test_inventory_adapter_signature_is_checked(tmp_path: Path, compatible: bool
             "    return str(path)\n"
         )
     source.write_text(
-        "from reachgate.domain.ports import DependencyInventory\n"
+        "from riskoutpost.domain.ports import DependencyInventory\n"
         f"{adapter}\n"
         "inventory: DependencyInventory = adapter\n",
         encoding="utf-8",

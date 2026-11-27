@@ -9,7 +9,7 @@ from urllib.request import Request
 
 import pytest
 
-from reachgate.intelligence import epss
+from riskoutpost.intelligence import epss
 
 CVE = "CVE-2021-44228"
 

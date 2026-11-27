@@ -19,14 +19,14 @@ from pydantic import (
     model_validator,
 )
 
-from reachgate.domain.models import (
+from riskoutpost.domain.models import (
     AdvisoryEvidence,
     AdvisoryRange,
     AdvisoryRangeEvent,
     DependencyRecord,
     EvidenceProvenance,
 )
-from reachgate.settings import get_settings
+from riskoutpost.settings import get_settings
 
 _QUERY_URL = "https://api.osv.dev/v1/query"
 _NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]

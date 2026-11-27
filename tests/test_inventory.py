@@ -4,15 +4,15 @@ from pathlib import Path
 
 import pytest
 
-from reachgate.analysis import inventory as inventory_module
-from reachgate.analysis.inventory import (
+from riskoutpost.analysis import inventory as inventory_module
+from riskoutpost.analysis.inventory import (
     InventoryError,
     UnsupportedEcosystemError,
     inventory_dependencies,
 )
-from reachgate.analysis.python_inventory import inventory_dependencies as python_inventory
-from reachgate.domain.models import DependencyRecord, DependencyScope
-from reachgate.domain.ports import DependencyInventory
+from riskoutpost.analysis.python_inventory import inventory_dependencies as python_inventory
+from riskoutpost.domain.models import DependencyRecord, DependencyScope
+from riskoutpost.domain.ports import DependencyInventory
 
 
 def test_python_inventory_satisfies_port_and_preserves_existing_entry_point(tmp_path: Path) -> None:

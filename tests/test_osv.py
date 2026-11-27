@@ -9,8 +9,8 @@ from urllib.request import Request
 
 import pytest
 
-from reachgate.domain.models import AdvisoryRange, DependencyRecord
-from reachgate.intelligence import osv
+from riskoutpost.domain.models import AdvisoryRange, DependencyRecord
+from riskoutpost.intelligence import osv
 
 
 @pytest.fixture
