@@ -165,6 +165,17 @@ availability separately before treating it as installable. Invalid inputs
 raise `ValueError`; invalid, unavailable or oversized responses raise
 `PyPIError`. Responses are limited to 16 MiB and use the provider timeout.
 
+## Candidate version validation
+
+`riskoutpost.analysis.python_version_validation.PyPICandidateVersionValidator`
+implements `CandidateVersionValidator` with an injected registry. It checks
+release existence (including yanked or fileless releases), PEP 440 upgrade
+ordering, and structured PyPI ecosystem advisory ranges and explicit affected
+versions. A valid advisory result requires a fixed interval; unsupported,
+ambiguous or incomplete evidence is `unknown`. A `limit` does not prove safety
+beyond that boundary. The caller must supply advisory evidence for the
+dependency being checked. Release existence does not guarantee installability.
+
 ## Intelligence cache
 
 `riskoutpost.intelligence.cache.IntelligenceCache` offers cached versions of

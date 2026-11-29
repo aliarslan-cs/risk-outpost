@@ -145,10 +145,11 @@ tasks:
       - "Approved by user and marked Done."
 
   - id: ARCH-05-02
-    state: Refinement
+    state: In Review
     title: Validate candidate versions against advisories
     description: Implement the ecosystem-neutral CandidateVersionValidator contract using PyPI and Python packaging version semantics to verify a proposed version exists, is strictly newer than the installed version, and is outside affected ranges while satisfying an advisory fixed range. Interpret structured range events and explicit affected versions; treat unsupported or incomplete evidence as unknown. Reject ambiguous or unavailable evidence and cover boundary versions with unit tests.
-    llm-comments: []
+    llm-comments:
+      - "Implemented PyPI CandidateVersionValidator with registry provenance, PEP 440 upgrade ordering, structured ECOSYSTEM events, explicit affected versions, fixed-interval checks and conservative unknown results for unsupported or incomplete evidence. Assumptions: advisory evidence is already matched to the dependency; registry existence does not guarantee installability and includes yanked/fileless releases; a limit does not establish safety beyond it. Validation: 53 focused tests passed, including fixed boundaries, reintroduction, explicit affected versions, incomplete ranges and registry failures; mypy, Ruff lint and changed-file formatting passed."
 
   - id: ARCH-05-03
     state: Refinement
