@@ -133,7 +133,7 @@ tasks:
       - "Approved by user and marked Done."
 
   - id: ARCH-03-09
-    state: In Review
+    state: Done
     title: Analyze Python dependency reachability
     description: Give a CrewAI agent repository and static-analysis tools to investigate Python dependency imports and calls in production versus test/development paths, including call chains across direct and multiple transitive dependencies to an advisory's vulnerable function or code location. Analyze the resolved dependency versions and retain the ordered call-path evidence from application entry point to vulnerable location. Prefer a suitable existing analyzer or MCP integration, adding only missing functionality, and retain the ecosystem-neutral ReachabilityAnalyzer contract. Return reachable only for an evidenced path to an affected location; return not_found_in_scope only for complete supported analysis by a trusted tool; unknown is required for missing vulnerable locations, unresolved calls, dynamic imports, incomplete analysis, and unsupported cases. Include commit, file/symbol evidence, analyzer identity and scope; test multi-hop paths, production versus test/development, tool failures, and these boundaries.
     llm-comments:
@@ -142,6 +142,7 @@ tasks:
       - "User approved requiring Python 3.12+ and using trusted pre-provisioned package sources and reviewed advisory-symbol mappings. Preliminary evaluation: released PyCG 1.0.0 and an unreleased Rust build each traced a synthetic four-hop cross-package call graph; neither has yet been integrated or verified against representative packages and failure boundaries."
       - "Work in progress: raised the Python minimum to 3.12, and changed the initial import scanner to return unknown while retaining static references, since they do not prove a path to vulnerable code. The cross-package analyzer, trusted input integration, and automated multi-hop vulnerability tests are still outstanding."
       - "Implemented PyCG 1.0.0 cross-package possible call paths and a fixed-scope read-only MCP tool. A trusted launcher must verify and keep immutable the source snapshot, resolved versions, entry points and reviewed vulnerable-symbol mappings; OSV mappings and orchestration are not yet provided. Absence is established only for an attested complete mapping and a narrow closed Python subset; other inconclusive cases return unknown. Validation: 181 full-suite tests and 18 focused call-graph tests passed on Python 3.12, including direct and multi-hop reachable and non-reachable cases, runtime/test/development scopes, MCP and failure boundaries; mypy, Ruff lint, changed-file formatting, board validation and git diff --check passed. Real package coverage was not validated. Review deployment unavailable: no Podman Compose configuration or deployment instructions found."
+      - "Approved by user and marked Done."
 
   - id: ARCH-05-02
     state: Refinement
