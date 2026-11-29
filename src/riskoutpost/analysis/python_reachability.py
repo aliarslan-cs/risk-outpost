@@ -28,7 +28,7 @@ _SCOPE = (
     "tracked lowercase .py files at the requested commit; import roots are inferred by replacing "
     "hyphens and dots in the PyPI name with underscores; test/development scope is inferred "
     "from conventional paths and filenames; only statically observed imports and calls "
-    "are reported, and a missing match is unknown"
+    "are reported, and vulnerability-level reachability remains unknown"
 )
 
 
@@ -317,12 +317,10 @@ class PythonReachabilityAnalyzer(ReachabilityAnalyzer):
             incomplete = incomplete or parse_incomplete
 
         if sites:
-            return ReachabilityEvidence(
-                state=ReachabilityState.REACHABLE,
-                analysis_scope=_SCOPE,
-                analyzer=_ANALYZER,
-                analyzer_version=_VERSION,
-                commit_sha=commit_sha,
+            return self._unknown(
+                commit_sha,
+                "Static references do not establish a call path to an advisory's "
+                "vulnerable location",
                 call_sites=sorted(
                     sites.values(),
                     key=lambda site: (site.path, site.line or 0, site.symbol or ""),
@@ -336,7 +334,9 @@ class PythonReachabilityAnalyzer(ReachabilityAnalyzer):
         return self._unknown(commit_sha, reason)
 
     @staticmethod
-    def _unknown(commit_sha: str, reason: str) -> ReachabilityEvidence:
+    def _unknown(
+        commit_sha: str, reason: str, *, call_sites: list[CallSite] | None = None
+    ) -> ReachabilityEvidence:
         """Build a valid unknown result for unsupported or incomplete analysis."""
         if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit_sha):
             raise ValueError("A full lowercase commit SHA is required")
@@ -346,5 +346,6 @@ class PythonReachabilityAnalyzer(ReachabilityAnalyzer):
             analyzer=_ANALYZER,
             analyzer_version=_VERSION,
             commit_sha=commit_sha,
+            call_sites=call_sites if call_sites is not None else [],
             unknown_reason=reason,
         )

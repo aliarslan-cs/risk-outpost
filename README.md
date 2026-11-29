@@ -11,7 +11,7 @@ and [the architecture](docs/architecture.md) for intended behavior and scope.
 
 ## Development setup
 
-Requires Python 3.11 or newer.
+Requires Python 3.12 or newer.
 
 ```powershell
 python -m venv .venv
@@ -74,22 +74,49 @@ production-relevant scope.
 
 ## Python reachability analysis
 
-`riskoutpost.analysis.python_reachability.PythonReachabilityAnalyzer` scans
-tracked Python files from the requested Git commit and reports statically
-observed imports and calls for a PyPI dependency. Each call site is labeled
-`runtime`, `test`, or `development` using conventional paths and filenames.
-The analyzer reads committed Git blobs, not working-tree contents, and makes no
-repository changes. It scans lowercase `.py` files and has bounded file-count,
-tree-output, and source-size limits.
+`riskoutpost.analysis.python_call_graph.PythonCallGraphAnalyzer` implements the
+`ReachabilityAnalyzer` contract using the pinned PyCG 1.0.0 Python engine.
+Provide a `TrustedPythonSnapshot` when constructing it. A trusted launcher must
+prepare an immutable, read-only source tree containing the application source
+at the authorized commit and the exact resolved package versions. The launcher
+must verify the source and version identities, list the resolved `packages` as
+`(distribution_name, version)` pairs, declare Python `entry_points` and their
+runtime/test/development scopes, and provide reviewed `VulnerableSymbol`
+records for the advisory and package version, including mapping provenance.
+The analyzer checks the repository and commit against the snapshot binding, but
+does **not** authenticate the launcher, verify the supplied source identities,
+or derive vulnerable functions from OSV. Never allow an agent to invent or
+modify these inputs. Use an isolated, resource-limited analysis environment;
+the analyzer bounds source size, subprocess time and output but does not impose
+an operating-system memory limit.
 
-The package-to-module mapping is a heuristic (hyphens and dots become
-underscores). A positive static import/call match is evidence, not proof that
-the code executes. No match, unsupported dependency, incomplete source, or
-unresolved dynamic import returns `unknown`; positive matches remain evidence
-even if other files could not be analyzed. This analyzer does not report
-`not_found_in_scope` because it cannot establish complete dependency reachability.
-The tool is independent of CrewAI and MCP and implements the
-`ReachabilityAnalyzer` contract for later orchestration.
+The analyzer returns an ordered, static **possible** call path to a reviewed
+vulnerable function, including its definition location. A path is not proof of
+runtime execution. If multiple declared scopes have paths, it reports one path,
+preferring runtime, then test, then development. For a negative result, the
+launcher must additionally attest complete vulnerable-location coverage using
+`complete_advisory_mappings` tuples of `(advisory_id, distribution_name, version)`.
+`not_found_in_scope` is available only for an intentionally narrow, complete
+closed-world subset: flat `.py` modules, snapshot-local imports, parameterless
+functions, and direct calls without arguments, under a clean interpreter with
+no custom import hooks. All relevant entry points must be declared. Dynamic
+imports, unresolved calls, incomplete mappings, unsupported source, failed
+analysis, and other cases that cannot establish a path or complete proof return
+`unknown`; an empty PyCG graph alone never proves absence. This is not yet
+connected to CrewAI or run orchestration.
+
+A trusted launcher can call
+`anyio.run(riskoutpost.analysis.mcp_server.serve, snapshot)` to expose only
+`analyze_python_reachability` over local stdio. Clients supply a dependency
+and advisory; they cannot override the snapshot, repository, commit, entry
+points or reviewed mappings. Stdio does not authenticate clients, so the
+launcher must authorize them. MCP arguments are limited to 64 KiB after
+serialization; the transport may buffer inputs first. Source content and
+tool results are untrusted data.
+
+The earlier `riskoutpost.analysis.python_reachability.PythonReachabilityAnalyzer`
+only scans committed repository files for heuristic import/call references; it
+retains those references but returns `unknown` for vulnerability reachability.
 
 ## OSV advisory intelligence
 

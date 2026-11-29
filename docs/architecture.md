@@ -75,14 +75,18 @@ The CrewAI reachability agent invokes read-only repository tools and a suitable 
 
 Results include commit, analyzer/version, paths or symbols, scope, and confidence. Only a trusted analyzer's complete supported scoped analysis can establish `not_found_in_scope`; agent inference or absence of discovered calls alone cannot. Unsupported languages, dynamic dispatch, reflection, generated code, incomplete graphs, and tool failures produce `unknown`.
 
-The initial `PythonReachabilityAnalyzer` reads bounded tracked lowercase `.py` blobs from
-the requested Git commit and reports statically observed imports and calls,
-labeling conventional runtime, test, and development paths. It maps PyPI names
-to import roots heuristically and therefore reports no-match results as
-`unknown`; it does not claim `not_found_in_scope`. A positive static reference
-is evidence, not proof of runtime execution. The analyzer implements the
-ecosystem-neutral `ReachabilityAnalyzer` contract and is independent of CrewAI
-and MCP; orchestration and CrewAI tool registration remain separate work.
+The Python call-graph adapter uses pinned PyCG 1.0.0 and trusted, preverified
+application/dependency source plus reviewed vulnerable-symbol mappings. It
+reports ordered possible call paths to affected functions and explicitly scoped
+test/development entry points. Negative evidence is restricted to a completely
+analyzed closed straight-line subset and an attested complete target mapping;
+other absent or incomplete paths remain `unknown`. A static path is not proof of
+execution. The caller must enforce snapshot identity, immutability and resource
+isolation. A scoped stdio MCP adapter exposes the call-graph analyzer to a
+trusted launcher. The separate initial import scanner only returns `unknown`.
+Both implement the ecosystem-neutral `ReachabilityAnalyzer` contract;
+orchestration and CrewAI tool registration remain separate work. See the [README](../README.md#python-reachability-analysis)
+for the trust boundary and limitations.
 
 ### Agent orchestration
 

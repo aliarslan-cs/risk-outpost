@@ -80,7 +80,8 @@ def test_reports_committed_imports_calls_and_path_scopes(
 
     result = PythonReachabilityAnalyzer().analyze(root, commit, dependency(), advisory())
 
-    assert result.state is ReachabilityState.REACHABLE
+    assert result.state is ReachabilityState.UNKNOWN
+    assert "vulnerable location" in result.unknown_reason
     assert result.commit_sha == commit
     assert {(site.path, site.scope) for site in result.call_sites} == {
         ("src/app.py", DependencyScope.RUNTIME),
