@@ -38,8 +38,8 @@ Process environment variables take precedence over values in `.env`, so CI and
 secret managers can inject credentials without writing them to disk. The `.env`
 file is git-ignored; never commit tokens or put them in prompts or logs.
 For Gemini, put your key in `RISKOUTPOST_GEMINI_API_KEY` and select a model
-with `RISKOUTPOST_GEMINI_MODEL`. The settings are reserved for the future
-agent workflow; setting them alone does not start Gemini or transmit data.
+with `RISKOUTPOST_GEMINI_MODEL`. Setting them alone does not start Gemini or
+transmit data.
 
 The name's availability check was preliminary and is not trademark clearance.
 
@@ -131,7 +131,21 @@ buffer a response before the size check. Repository inspection tools are
 receive exposed tool results, including repository code if those tools are
 enabled; reachability results can still contain paths and symbol names. Check
 provider retention and tracing configuration before using external services.
-An agent workflow and production launcher have not yet been connected.
+The workflow requires initialized, scoped sessions supplied by a trusted
+launcher; no production launcher is included.
+
+`riskoutpost.crewai_workflow.investigate` runs a CI or triage investigation
+with the existing inventory adapter and these tools. Its explanation is
+untrusted; separately recorded evidence shows calls that were available,
+failed, omitted or inconclusive. The host must provide any additional required
+calls, check all statuses and limitations, and apply deterministic validation
+and policy separately. `create_gemini_llm(get_settings())` configures Gemini
+without calling it; an actual investigation sends prompts and exposed tool
+results to Google. Repository inspection remains opt-in as described above.
+Disable CrewAI telemetry before starting the process if not wanted (for
+example, set `CREWAI_DISABLE_TELEMETRY=true` in the process environment);
+workflow tracing and crew sharing are disabled. The Gemini endpoint and
+real-repository coverage have not been tested.
 
 The earlier `riskoutpost.analysis.python_reachability.PythonReachabilityAnalyzer`
 only scans committed repository files for heuristic import/call references; it

@@ -97,7 +97,7 @@ for the trust boundary and limitations.
 
 ### Agent orchestration
 
-CrewAI agents coordinate tool calls for intelligence and reachability in both CI and triage, explain findings, and may propose candidate versions or investigation steps. Tool evidence and agent outputs are structured and schema-validated; policy uses validated evidence rather than unsupported agent assertions. Agents cannot set the final gate status, override version checks, access secrets, execute arbitrary commands, or create/merge pull requests. Tool credentials are handled outside prompts; inputs and outputs are bounded, logged, and treated as untrusted data.
+CrewAI agents coordinate tool calls for intelligence and reachability in both CI and triage, explain findings, and may propose candidate versions or investigation steps. The investigation workflow tracks required tool calls independently of agent explanations and reports omitted, failed and inconclusive evidence; the calling use case is responsible for additional requirements and deterministic policy. Tool evidence and agent outputs are structured and schema-validated; policy uses validated evidence rather than unsupported agent assertions. Agents cannot set the final gate status, override version checks, access secrets, execute arbitrary commands, or create/merge pull requests. Tool credentials are handled outside prompts; inputs and outputs are bounded and treated as untrusted data. A trusted production launcher and full use-case integration remain separate work.
 
 ### Deterministic policy and version validation
 

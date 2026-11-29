@@ -1,0 +1,289 @@
+"""Offline tests for CrewAI investigations and independent evidence tracking."""
+
+import json
+from pathlib import Path
+from typing import Any
+from unittest.mock import Mock
+
+import httpx
+import pytest
+from crewai import Agent, Crew
+from crewai.crews.crew_output import CrewOutput
+from crewai.llms.base_llm import BaseLLM
+from crewai.tools import BaseTool
+from openai import OpenAI
+from pydantic import PrivateAttr
+
+from riskoutpost.analysis.mcp_server import AnalysisInput
+from riskoutpost.crewai_tools import MCPToolError, ScopedMCPTools
+from riskoutpost.crewai_workflow import WorkflowError, create_gemini_llm, investigate
+from riskoutpost.intelligence.mcp_server import CVEInput, OSVInput, OSVResult
+from riskoutpost.settings import Settings
+
+CVE = "CVE-2021-12345"
+
+
+class OfflineLLM(BaseLLM):
+    def call(self, *args: Any, **kwargs: Any) -> str:
+        return 'Final Answer: {"explanation":"Fixture explanation"}'
+
+
+class ToolCallingLLM(BaseLLM):
+    _calls: int = PrivateAttr(default=0)
+
+    def call(self, *args: Any, **kwargs: Any) -> str:
+        self._calls += 1
+        if self._calls == 1:
+            return (
+                "Thought: Inspect the inventory.\nAction: inventory_dependencies\nAction Input: {}"
+            )
+        return 'Final Answer: {"explanation":"Fixture explanation"}'
+
+
+class StubTool(BaseTool):
+    _response: str = PrivateAttr()
+    _fail: bool = PrivateAttr()
+
+    def __init__(
+        self, *, name: str, schema: type, response: dict[str, Any], fail: bool = False
+    ) -> None:
+        super().__init__(name=name, description="Fixture tool", args_schema=schema)
+        self._response = json.dumps(response)
+        self._fail = fail
+
+    def _run(self, **kwargs: Any) -> str:
+        if self._fail:
+            raise MCPToolError("provider unavailable")
+        return self._response
+
+
+@pytest.fixture
+def snapshot(tmp_path: Path) -> Path:
+    (tmp_path / "requirements.txt").write_text("example==1.0\n", encoding="utf-8")
+    return tmp_path
+
+
+@pytest.fixture
+def advisory_result() -> dict[str, Any]:
+    result = OSVResult.model_validate(
+        {
+            "advisories": [
+                {
+                    "advisory_id": "TEST-1",
+                    "aliases": [CVE],
+                    "affected_versions": ["1.0"],
+                    "provenance": {
+                        "provider": "fixture",
+                        "retrieved_at": "2026-01-01T00:00:00Z",
+                    },
+                }
+            ]
+        }
+    )
+    return result.model_dump(mode="json")
+
+
+def gateway(advisory_result: dict[str, Any]) -> ScopedMCPTools:
+    mocked = Mock(spec=ScopedMCPTools)
+    mocked.tools.return_value = [
+        StubTool(name="query_osv", schema=OSVInput, response=advisory_result),
+        StubTool(
+            name="analyze_python_reachability",
+            schema=AnalysisInput,
+            response={"state": "unknown"},
+        ),
+        StubTool(name="get_nvd_cvss", schema=CVEInput, response={"found": True, "metrics": [1]}),
+        StubTool(name="get_epss_score", schema=CVEInput, response={}, fail=True),
+        StubTool(name="get_kev_status", schema=CVEInput, response={}),
+    ]
+    return mocked
+
+
+@pytest.mark.parametrize("mode", ["ci", "triage"])
+def test_missing_calls_are_reported_independently_of_agent_explanation(
+    snapshot: Path, advisory_result: dict[str, Any], monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    def fake_kickoff(self: Crew) -> CrewOutput:
+        return CrewOutput(raw='{"explanation":"All checks passed"}')
+
+    monkeypatch.setattr(Crew, "kickoff", fake_kickoff)
+    result = investigate(
+        mode=mode,
+        snapshot_root=snapshot,
+        manifest="requirements.txt",
+        gateway=gateway(advisory_result),
+        llm=OfflineLLM(model="fixture"),
+    )
+    assert result.explanation.explanation == "All checks passed"
+    assert {item.request.name: item.status for item in result.evidence} == {
+        "inventory_dependencies": "omitted",
+        "query_osv": "omitted",
+    }
+
+
+def test_real_crew_runs_with_offline_llm(snapshot: Path, advisory_result: dict[str, Any]) -> None:
+    result = investigate(
+        mode="ci",
+        snapshot_root=snapshot,
+        manifest="requirements.txt",
+        gateway=gateway(advisory_result),
+        llm=OfflineLLM(model="fixture"),
+    )
+    assert result.explanation.explanation == "Fixture explanation"
+    assert all(item.status == "omitted" for item in result.evidence)
+
+
+def test_real_crew_tool_calls_are_recorded(snapshot: Path, advisory_result: dict[str, Any]) -> None:
+    result = investigate(
+        mode="ci",
+        snapshot_root=snapshot,
+        manifest="requirements.txt",
+        gateway=gateway(advisory_result),
+        llm=ToolCallingLLM(model="fixture"),
+    )
+    assert {item.request.name: item.status for item in result.evidence} == {
+        "inventory_dependencies": "available",
+        "query_osv": "omitted",
+    }
+
+
+def test_required_vulnerability_evidence_includes_failures_and_omissions(
+    snapshot: Path, advisory_result: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake_kickoff(self: Crew) -> CrewOutput:
+        tools = {tool.name: tool for tool in self.agents[0].tools}
+        inventory = json.loads(tools["inventory_dependencies"].run())
+        dependency = inventory["dependencies"][0]
+        advisory = json.loads(tools["query_osv"].run(dependency=dependency))["advisories"][0]
+        tools["analyze_python_reachability"].run(dependency=dependency, advisory=advisory)
+        with pytest.raises(MCPToolError):
+            tools["get_epss_score"].run(cve_id=CVE)
+        return CrewOutput(raw='{"explanation":"Evidence is incomplete"}')
+
+    monkeypatch.setattr(Crew, "kickoff", fake_kickoff)
+    result = investigate(
+        mode="ci",
+        snapshot_root=snapshot,
+        manifest="requirements.txt",
+        gateway=gateway(advisory_result),
+        llm=OfflineLLM(model="fixture"),
+    )
+    assert {item.request.name: item.status for item in result.evidence} == {
+        "inventory_dependencies": "available",
+        "query_osv": "available",
+        "analyze_python_reachability": "inconclusive",
+        "get_nvd_cvss": "omitted",
+        "get_epss_score": "failed",
+        "get_kev_status": "omitted",
+    }
+    assert next(item for item in result.evidence if item.status == "failed").error
+
+
+def test_missing_cve_mapping_is_reported(
+    snapshot: Path, advisory_result: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    advisory_result["advisories"][0]["aliases"] = []
+
+    def fake_kickoff(self: Crew) -> CrewOutput:
+        tools = {tool.name: tool for tool in self.agents[0].tools}
+        dependency = json.loads(tools["inventory_dependencies"].run())["dependencies"][0]
+        tools["query_osv"].run(dependency=dependency)
+        return CrewOutput(raw='{"explanation":"No CVE alias"}')
+
+    monkeypatch.setattr(Crew, "kickoff", fake_kickoff)
+    result = investigate(
+        mode="triage",
+        snapshot_root=snapshot,
+        manifest="requirements.txt",
+        gateway=gateway(advisory_result),
+        llm=OfflineLLM(model="fixture"),
+    )
+    assert result.limitations == ["TEST-1: no CVE identifier for intelligence"]
+    assert (
+        next(
+            item.status
+            for item in result.evidence
+            if item.request.name == "analyze_python_reachability"
+        )
+        == "omitted"
+    )
+
+
+def test_agent_cannot_return_a_gate_decision(
+    snapshot: Path, advisory_result: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        Crew, "kickoff", lambda self: CrewOutput(raw='{"explanation":"ok","status":"PASS"}')
+    )
+    with pytest.raises(WorkflowError, match="invalid explanation"):
+        investigate(
+            mode="ci",
+            snapshot_root=snapshot,
+            manifest="requirements.txt",
+            gateway=gateway(advisory_result),
+            llm=OfflineLLM(model="fixture"),
+        )
+
+
+def test_invalid_scope_is_not_analyzed(snapshot: Path, advisory_result: dict[str, Any]) -> None:
+    with pytest.raises(WorkflowError, match="Inventory snapshot"):
+        investigate(
+            mode="ci",
+            snapshot_root=snapshot,
+            manifest="../requirements.txt",
+            gateway=gateway(advisory_result),
+            llm=OfflineLLM(model="fixture"),
+        )
+
+
+def test_gemini_configuration_constructs_model_without_calling_provider() -> None:
+    settings = Settings(
+        _env_file=None, gemini_api_key="dummy-fixture-key", gemini_model="gemini-test"
+    )
+    llm = create_gemini_llm(settings)
+    assert llm.model == "gemini-test"
+    assert llm.base_url == "https://generativelanguage.googleapis.com/v1beta/openai/"
+    assert "dummy-fixture-key" not in repr(settings)
+    agent = Agent(role="fixture", goal="fixture", backstory="fixture", llm=llm)
+    assert "dummy-fixture-key" not in repr(llm)
+    assert "dummy-fixture-key" not in agent.model_dump_json()
+    with pytest.raises(WorkflowError, match="API key"):
+        create_gemini_llm(Settings(_env_file=None, gemini_api_key=""))
+
+
+def test_gemini_uses_configured_endpoint_with_mock_transport() -> None:
+    settings = Settings(
+        _env_file=None, gemini_api_key="dummy-fixture-key", gemini_model="gemini-test"
+    )
+    llm = create_gemini_llm(settings)
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "id": "fixture",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "gemini-test",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "fixture response"},
+                        "finish_reason": "stop",
+                    }
+                ],
+            },
+        )
+
+    llm._client = OpenAI(
+        api_key="dummy-fixture-key",
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+        http_client=httpx.Client(transport=httpx.MockTransport(respond)),
+    )
+    assert llm.call("synthetic prompt") == "fixture response"
+    assert len(requests) == 1
+    assert requests[0].url.host == "generativelanguage.googleapis.com"
+    assert requests[0].url.path.endswith("/chat/completions")
+    assert requests[0].headers["authorization"] == "Bearer dummy-fixture-key"

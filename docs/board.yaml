@@ -195,10 +195,14 @@ tasks:
     llm-comments: []
 
   - id: ARCH-03-10
-    state: Refinement
+    state: In Review
     title: Add CrewAI-led evidence orchestration
     description: Implement simple CrewAI workflows for CI and triage that invoke approved tools and MCP integrations for inventory, advisory intelligence, repository inspection, and reachability, and explain findings. Reuse the existing inventory adapter and invoke the shared intelligence MCP server. Validate structured evidence and outputs, limit calls and inputs, and report omitted or failed required tools explicitly. Keep version validation and final policy decisions in Python; agents must not access secrets, execute arbitrary commands, change gate status, or perform GitHub writes. Test tool orchestration and boundaries with mocks.
-    llm-comments: []
+    llm-comments:
+      - "Blocked pending ARCH-03-12: the required approved, bounded CrewAI MCP tool integration is not yet implemented. User authorized ARCH-03-10 and ARCH-03-12 for work; complete the integration first and then retry orchestration. Validation not attempted."
+      - "User may configure their own Gemini account and decide what their application sends. Development and validation will not send repository code or credentials to a third party."
+      - "ARCH-03-12 is implemented and in review. Resuming the authorized orchestration task."
+      - "Implemented CI and triage CrewAI investigations over the trusted inventory and scoped MCP tools, with independent required-call records for omissions, failures, inconclusive results and missing CVE aliases. Agent explanations cannot set policy. Gemini configuration uses the OpenAI-compatible endpoint, keeps the key out of model/agent serialization, and does not expose repository inspection by default; callers must supply trusted sessions and independently check all evidence and limitations. Validation: 225 full-suite tests and 10 focused workflow tests passed on Python 3.12; 17 integration tests passed on Python 3.13; mypy and Ruff passed. Exercised a real crew with an offline fake model and Gemini with a mock HTTP transport; no live Gemini request was made. A production launcher and CI use-case integration are still separate tasks."
 
   - id: ARCH-03-12
     state: In Review
