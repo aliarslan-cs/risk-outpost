@@ -152,10 +152,11 @@ tasks:
       - "Implemented PyPI CandidateVersionValidator with registry provenance, PEP 440 upgrade ordering, structured ECOSYSTEM events, explicit affected versions, fixed-interval checks and conservative unknown results for unsupported or incomplete evidence. Assumptions: advisory evidence is already matched to the dependency; registry existence does not guarantee installability and includes yanked/fileless releases; a limit does not establish safety beyond it. Validation: 53 focused tests passed, including fixed boundaries, reintroduction, explicit affected versions, incomplete ranges and registry failures; mypy, Ruff lint and changed-file formatting passed."
 
   - id: ARCH-05-03
-    state: Refinement
+    state: In Review
     title: Implement deterministic gate policy
     description: Implement policy code independent of CrewAI that maps reachability, KEV, EPSS, advisory, fix, regression, and evidence-completeness inputs to PASS/WARN/BLOCK with stable reason codes. Test KEV and above-threshold reachable findings block, verified non-reachable findings warn, and configured unknown-evidence behavior is honored.
-    llm-comments: []
+    llm-comments:
+      - "Implemented deterministic policy with stable reasons for reachable KEV/high-EPSS findings, verified non-reachability, missing evidence, candidate validation, fix availability, major upgrades and regression outcomes. Assumptions: callers independently establish evidence completeness, fix availability and acceptance, major-version changes and regression applicability; accepted remediation requires a validated candidate; EPSS must strictly exceed the threshold. Validation: 34 focused policy, domain and version tests passed; mypy, Ruff lint, changed-file formatting and git diff --check passed."
 
   - id: ARCH-04-01
     state: Refinement

@@ -176,6 +176,18 @@ ambiguous or incomplete evidence is `unknown`. A `limit` does not prove safety
 beyond that boundary. The caller must supply advisory evidence for the
 dependency being checked. Release existence does not guarantee installability.
 
+## Deterministic gate policy
+
+`riskoutpost.domain.policy.evaluate_gate` evaluates validated findings and
+explicit remediation and regression facts without agent involvement. It blocks
+reachable KEV findings and EPSS scores strictly above the configured threshold,
+warns for verified non-reachability, and applies configurable actions for
+unknown evidence, major upgrades and failed tests. The caller must independently
+track required sources and provide `evidence_complete`, verified fix availability,
+accepted remediation, major-version changes and regression status. An accepted
+remediation requires a validated candidate; `not_required` regression and
+false major-version flags are caller assertions, not checks performed by policy.
+
 ## Intelligence cache
 
 `riskoutpost.intelligence.cache.IntelligenceCache` offers cached versions of
