@@ -7,10 +7,11 @@ name = "riskoutpost"
 version = "0.1.0"
 description = "Dual-mode CVE triage and reachability remediation system"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.14"
 license = "MIT"
 dependencies = [
     "anyio>=4.5,<5",
+    "crewai==1.15.45",
     "mcp>=1.30,<2",
     "packaging>=24,<27",
     "pycg==1.0.0",

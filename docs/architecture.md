@@ -58,6 +58,13 @@ The implemented server uses local stdio only and exposes four provider tools.
 It calls the independent providers directly; cache and per-run completeness
 integration remain separate from this transport.
 
+`ScopedMCPTools` adapts trusted, initialized intelligence, repository and
+reachability MCP sessions to bounded CrewAI tools. It checks the advertised
+tool sets, validates outputs and shares a call budget. Repository inspection
+is opt-in; the launcher owns authorization, server lifetimes and commit/snapshot
+binding. This adapter does not by itself launch the workflow. Analysis outputs
+can contain paths and symbols even with repository inspection disabled.
+
 Expose dependency inventory, registry lookup, repository inspection, and static analysis separately as approved tools for agents; they are outside the intelligence server's scope. Reuse the existing inventory adapter. The scoped repository MCP server uses committed local Git objects and a private, read-only GitHub MCP subprocess for remote inspection. A trusted launcher authorizes and fixes the checkout, repository and commit; stdio does not authenticate callers. See the [repository MCP setup](../README.md#repository-mcp-server) for verification, limits and remaining integration boundaries.
 
 See [MCP and tool research](./mcp-research.md) for conditional candidates, direct-tool fallbacks, and verification gaps.

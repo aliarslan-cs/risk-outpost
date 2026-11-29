@@ -34,6 +34,8 @@ class Settings(BaseSettings):
     test_timeout_seconds: int = Field(default=600, gt=0, le=3600)
     nvd_api_key: SecretStr | None = None
     github_token: SecretStr | None = None
+    gemini_api_key: SecretStr | None = None
+    gemini_model: str = Field(default="gemini-3.5-flash-lite", min_length=1, max_length=128)
 
 
 @lru_cache(maxsize=1)

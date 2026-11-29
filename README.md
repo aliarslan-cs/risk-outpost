@@ -11,7 +11,7 @@ and [the architecture](docs/architecture.md) for intended behavior and scope.
 
 ## Development setup
 
-Requires Python 3.12 or newer.
+Requires Python 3.12 or 3.13.
 
 ```powershell
 python -m venv .venv
@@ -37,6 +37,9 @@ Copy-Item example.env .env
 Process environment variables take precedence over values in `.env`, so CI and
 secret managers can inject credentials without writing them to disk. The `.env`
 file is git-ignored; never commit tokens or put them in prompts or logs.
+For Gemini, put your key in `RISKOUTPOST_GEMINI_API_KEY` and select a model
+with `RISKOUTPOST_GEMINI_MODEL`. The settings are reserved for the future
+agent workflow; setting them alone does not start Gemini or transmit data.
 
 The name's availability check was preliminary and is not trademark clearance.
 
@@ -51,6 +54,8 @@ The name's availability check was preliminary and is not trademark clearance.
 | `RISKOUTPOST_TEST_TIMEOUT_SECONDS` | `600` | Candidate test limit, from 1 through 3600 seconds. |
 | `RISKOUTPOST_NVD_API_KEY` | unset | Optional NVD API credential. |
 | `RISKOUTPOST_GITHUB_TOKEN` | unset | Optional GitHub integration credential. |
+| `RISKOUTPOST_GEMINI_API_KEY` | unset | Optional Gemini credential; not used until agent orchestration is connected. |
+| `RISKOUTPOST_GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model name for future agent orchestration. |
 
 ## Dependency inventory
 
@@ -113,6 +118,20 @@ points or reviewed mappings. Stdio does not authenticate clients, so the
 launcher must authorize them. MCP arguments are limited to 64 KiB after
 serialization; the transport may buffer inputs first. Source content and
 tool results are untrusted data.
+
+`riskoutpost.crewai_tools.ScopedMCPTools` adapts initialized intelligence,
+repository and reachability MCP sessions to CrewAI tools. The trusted launcher
+must create the sessions on the supplied AnyIO blocking portal, authorize and
+verify the servers, and bind repository access and the analysis snapshot to
+the same commit. The adapter verifies the advertised tool sets, limits calls,
+input, output and time, and validates returned evidence. The transport may
+buffer a response before the size check. Repository inspection tools are
+**excluded by default**; a trusted launcher must explicitly set
+`include_repository_content=True` to expose them. An external model may
+receive exposed tool results, including repository code if those tools are
+enabled; reachability results can still contain paths and symbol names. Check
+provider retention and tracing configuration before using external services.
+An agent workflow and production launcher have not yet been connected.
 
 The earlier `riskoutpost.analysis.python_reachability.PythonReachabilityAnalyzer`
 only scans committed repository files for heuristic import/call references; it

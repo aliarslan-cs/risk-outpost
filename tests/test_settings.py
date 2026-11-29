@@ -125,3 +125,16 @@ def test_secret_settings_are_masked_in_representations(
     assert settings.github_token is not None
     assert settings.github_token.get_secret_value() == token
     assert token not in repr(settings)
+
+
+def test_gemini_configuration_is_loaded_without_exposing_the_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RISKOUTPOST_GEMINI_API_KEY", "local-test-key")
+    monkeypatch.setenv("RISKOUTPOST_GEMINI_MODEL", "custom-model")
+    settings = Settings()
+    assert settings.gemini_api_key is not None
+    assert settings.gemini_api_key.get_secret_value() == "local-test-key"
+    assert settings.gemini_model == "custom-model"
+    assert "local-test-key" not in repr(settings)

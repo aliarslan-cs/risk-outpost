@@ -201,10 +201,13 @@ tasks:
     llm-comments: []
 
   - id: ARCH-03-12
-    state: Refinement
+    state: In Review
     title: Connect approved MCP tools to CrewAI
     description: Connect the shared intelligence MCP server from ARCH-03-14 and verify and connect suitable MCP servers for other capabilities, including read-only Git/GitHub repository inspection, using the ARCH-03-13 research. Expose only the required tools to CrewAI. Scope repository access to the authorized repository and commit, keep credentials outside prompts, bound calls and outputs, and treat responses as untrusted. Test allowed and denied tools, scope enforcement, malformed responses, timeouts, and server failures.
-    llm-comments: []
+    llm-comments:
+      - "Initially blocked by an incorrect assumption that Gemini could not be configured for the user's own workflow; the user clarified authorization."
+      - "User authorized Gemini for their own repository. Proceed with offline, mocked integration tests; do not send repository content or credentials during development. Python 3.12-3.13 restriction was authorized."
+      - "Implemented allowlisted CrewAI adapters for trusted, initialized intelligence, repository and reachability MCP sessions with bounded calls, input/output, timeouts, scope checks and validated evidence. Repository inspection is disabled unless explicitly enabled by the trusted launcher; analysis can still reveal paths and symbols. The launcher must authorize and bind servers, keep credentials outside prompts, and manage session lifetimes; orchestration and Gemini execution are not yet connected. Added ignored local Gemini configuration template and restricted Python to 3.12-3.13 for CrewAI compatibility. Validation: 216 full-suite tests passed on Python 3.12, 18 focused tests on Python 3.13, plus mypy, Ruff lint and changed-file formatting. Tests used local fixtures and a mocked LLM; no repository code or credentials were sent to Gemini."
 
   - id: ARCH-04-06
     state: Refinement
