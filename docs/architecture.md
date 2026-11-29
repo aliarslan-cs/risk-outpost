@@ -75,6 +75,15 @@ The CrewAI reachability agent invokes read-only repository tools and a suitable 
 
 Results include commit, analyzer/version, paths or symbols, scope, and confidence. Only a trusted analyzer's complete supported scoped analysis can establish `not_found_in_scope`; agent inference or absence of discovered calls alone cannot. Unsupported languages, dynamic dispatch, reflection, generated code, incomplete graphs, and tool failures produce `unknown`.
 
+The initial `PythonReachabilityAnalyzer` reads bounded tracked lowercase `.py` blobs from
+the requested Git commit and reports statically observed imports and calls,
+labeling conventional runtime, test, and development paths. It maps PyPI names
+to import roots heuristically and therefore reports no-match results as
+`unknown`; it does not claim `not_found_in_scope`. A positive static reference
+is evidence, not proof of runtime execution. The analyzer implements the
+ecosystem-neutral `ReachabilityAnalyzer` contract and is independent of CrewAI
+and MCP; orchestration and CrewAI tool registration remain separate work.
+
 ### Agent orchestration
 
 CrewAI agents coordinate tool calls for intelligence and reachability in both CI and triage, explain findings, and may propose candidate versions or investigation steps. Tool evidence and agent outputs are structured and schema-validated; policy uses validated evidence rather than unsupported agent assertions. Agents cannot set the final gate status, override version checks, access secrets, execute arbitrary commands, or create/merge pull requests. Tool credentials are handled outside prompts; inputs and outputs are bounded, logged, and treated as untrusted data.

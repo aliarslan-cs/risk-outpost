@@ -72,6 +72,25 @@ dependencies. Lockfile results represent declared groups, not a particular
 installed environment; a package used by multiple scopes is assigned its most
 production-relevant scope.
 
+## Python reachability analysis
+
+`riskoutpost.analysis.python_reachability.PythonReachabilityAnalyzer` scans
+tracked Python files from the requested Git commit and reports statically
+observed imports and calls for a PyPI dependency. Each call site is labeled
+`runtime`, `test`, or `development` using conventional paths and filenames.
+The analyzer reads committed Git blobs, not working-tree contents, and makes no
+repository changes. It scans lowercase `.py` files and has bounded file-count,
+tree-output, and source-size limits.
+
+The package-to-module mapping is a heuristic (hyphens and dots become
+underscores). A positive static import/call match is evidence, not proof that
+the code executes. No match, unsupported dependency, incomplete source, or
+unresolved dynamic import returns `unknown`; positive matches remain evidence
+even if other files could not be analyzed. This analyzer does not report
+`not_found_in_scope` because it cannot establish complete dependency reachability.
+The tool is independent of CrewAI and MCP and implements the
+`ReachabilityAnalyzer` contract for later orchestration.
+
 ## OSV advisory intelligence
 
 `riskoutpost.intelligence.osv.query_advisories(dependency)` queries OSV.dev for

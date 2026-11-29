@@ -133,10 +133,11 @@ tasks:
       - "Approved by user and marked Done."
 
   - id: ARCH-03-09
-    state: Refinement
+    state: In Review
     title: Analyze Python dependency reachability
     description: Give a CrewAI agent repository and static-analysis tools to investigate Python dependency imports and calls in production versus test/development paths. Prefer a suitable existing analyzer or MCP integration, adding only missing functionality, and retain the ecosystem-neutral ReachabilityAnalyzer contract. Return reachable, not_found_in_scope, or unknown with commit, file/symbol evidence, analyzer identity and scope. Only complete supported analysis by a trusted tool can establish not_found_in_scope; agent inference, dynamic imports, incomplete analysis, and unsupported cases must be unknown. Test tool calls and these boundaries.
-    llm-comments: []
+    llm-comments:
+      - "Implemented PythonReachabilityAnalyzer over bounded, committed Git blobs; reports static import/call sites with inferred runtime, test, or development scope and implements ReachabilityAnalyzer. Assumptions/limits: PyPI names map to import roots heuristically, static references do not prove execution, and no-match, unresolved dynamic-import, incomplete, or unsupported cases return unknown; positive matches remain evidence even if some files are incomplete. not_found_in_scope is intentionally not emitted without a complete supported analyzer. CrewAI/MCP registration remains in ARCH-03-10/12. Validation: 164 tests passed, mypy and Ruff passed, changed-file formatting, board YAML parsing, and git diff --check passed."
 
   - id: ARCH-05-02
     state: Refinement

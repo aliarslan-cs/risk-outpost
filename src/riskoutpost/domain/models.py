@@ -163,6 +163,7 @@ class CallSite(DomainModel):
     path: str = Field(min_length=1)
     line: int | None = Field(default=None, ge=1)
     symbol: str | None = Field(default=None, min_length=1)
+    scope: DependencyScope = DependencyScope.UNKNOWN
 
 
 class ReachabilityEvidence(DomainModel):
