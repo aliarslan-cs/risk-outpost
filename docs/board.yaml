@@ -159,10 +159,13 @@ tasks:
       - "Implemented deterministic policy with stable reasons for reachable KEV/high-EPSS findings, verified non-reachability, missing evidence, candidate validation, fix availability, major upgrades and regression outcomes. Assumptions: callers independently establish evidence completeness, fix availability and acceptance, major-version changes and regression applicability; accepted remediation requires a validated candidate; EPSS must strictly exceed the threshold. Validation: 34 focused policy, domain and version tests passed; mypy, Ruff lint, changed-file formatting and git diff --check passed."
 
   - id: ARCH-04-01
-    state: Refinement
+    state: In Review
     title: Implement the CI evaluation use case
     description: Run the CrewAI workflow to gather dependency, intelligence, and reachability evidence for a supplied repository commit, then invoke deterministic version validation and policy. Depend on ecosystem-neutral ports rather than Python-specific implementations. Validate outputs and track required sources independently of agent output so omitted, failed, or inconclusive calls remain incomplete. Return the versioned decision contract and per-source completeness; add unit tests using fake tools without network access.
-    llm-comments: []
+    llm-comments:
+      - "Blocked: the requested CrewAI evidence workflow and approved MCP-to-CrewAI integration do not exist; ARCH-03-10 and ARCH-03-12 remain in Refinement. Inspected source, dependency manifest and tests; no CrewAI implementation or dependency is present, so a fake orchestration layer would not satisfy this task. Validation not attempted. Move those prerequisite tasks to Todo and authorize work on them before retrying this task."
+      - "User authorized the prerequisites; ARCH-03-10 and ARCH-03-12 are implemented and in review. Reassessing the CI use case."
+      - "Implemented ecosystem-neutral CI evidence and policy evaluation with a tracked CrewAI adapter, conservative multi-CVE aggregation, commit checks and deterministic candidate validation. Assumptions: a trusted launcher binds snapshot and servers to the authorized repository and commit; source times record tool-result observations, not cache age; accepted remediation is caller-attested. Per-run cache/freshness integration remains ARCH-03-15. Validation: offline CI, workflow, tool and policy tests pass on Python 3.12 and 3.13; Ruff and mypy pass. No production launcher or live Gemini calls were tested."
 
   - id: ARCH-03-15
     state: Refinement

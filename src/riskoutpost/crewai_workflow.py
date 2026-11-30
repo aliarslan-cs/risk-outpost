@@ -3,6 +3,7 @@
 import json
 import re
 import threading
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -46,6 +47,7 @@ class ToolEvidence(DomainModel):
     status: Literal["available", "failed", "omitted", "inconclusive"]
     output: dict[str, Any] | None = None
     error: str | None = None
+    observed_at: datetime | None = None
 
 
 class Explanation(DomainModel):
@@ -174,6 +176,7 @@ class _RecordedTool(BaseTool):
                 request=request,
                 status="inconclusive" if inconclusive else "available",
                 output=output,
+                observed_at=datetime.now(UTC),
             )
         )
         return response

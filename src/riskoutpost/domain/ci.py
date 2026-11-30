@@ -1,0 +1,78 @@
+"""Ecosystem-neutral inputs for deterministic CI evaluation."""
+
+from datetime import datetime
+from typing import Literal, Protocol
+
+from pydantic import Field, field_validator
+
+from riskoutpost.domain.models import (
+    AdvisoryEvidence,
+    CvssEvidence,
+    DependencyRecord,
+    DomainModel,
+    EpssEvidence,
+    GateDecision,
+    KevEvidence,
+    ReachabilityEvidence,
+)
+
+
+class AdvisoryLookup(DomainModel):
+    """Distinguish a successful empty advisory lookup from a missing lookup."""
+
+    dependency: DependencyRecord
+    advisories: list[AdvisoryEvidence] | None
+
+
+class FindingSignals(DomainModel):
+    """Associate independently collected signals with an advisory."""
+
+    dependency: DependencyRecord
+    advisory_id: str = Field(min_length=1)
+    reachability: ReachabilityEvidence | None = None
+    cvss: CvssEvidence | None = None
+    epss: EpssEvidence | None = None
+    kev: KevEvidence | None = None
+
+
+class CIEvidence(DomainModel):
+    """Evidence returned by a trusted workflow, independent of an agent's claims."""
+
+    commit_sha: str = Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+    dependencies: list[DependencyRecord] | None
+    advisory_lookups: list[AdvisoryLookup] = Field(default_factory=list)
+    signals: list[FindingSignals] = Field(default_factory=list)
+    source_errors: dict[str, str] = Field(default_factory=dict)
+    source_observed_at: dict[str, datetime] = Field(default_factory=dict)
+
+    @field_validator("source_observed_at")
+    @classmethod
+    def require_aware_timestamps(cls, values: dict[str, datetime]) -> dict[str, datetime]:
+        if any(value.utcoffset() is None for value in values.values()):
+            raise ValueError("Source observation timestamps must have a timezone")
+        return values
+
+
+class CIEvidenceWorkflow(Protocol):
+    """Collect independently tracked evidence for an authorized repository commit."""
+
+    def collect(self, repository: str, commit_sha: str) -> CIEvidence:
+        """Return evidence or raise an explicit workflow error."""
+        ...
+
+
+class ProposedCandidate(DomainModel):
+    """Bind a proposed version to one dependency and advisory."""
+
+    dependency: DependencyRecord
+    advisory_id: str = Field(min_length=1)
+    target_version: str = Field(min_length=1)
+    relies_on_candidate: bool = Field(default=False, strict=True)
+    remediation_accepted: bool = Field(default=False, strict=True)
+
+
+class CIDecision(DomainModel):
+    """Return a versioned CI decision."""
+
+    schema_version: Literal["1.0"] = "1.0"
+    decision: GateDecision

@@ -96,6 +96,11 @@ class ScopedMCPTools:
         self._lock = threading.Lock()
         self._portal.call(self._verify)
 
+    @property
+    def commit_sha(self) -> str:
+        """Return the commit authorized by the trusted launcher."""
+        return self._commit_sha
+
     async def _verify(self) -> None:
         """Reject unexpected server tool sets before exposing anything to an agent."""
         for server, session in self._sessions.items():

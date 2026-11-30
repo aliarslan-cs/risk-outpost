@@ -147,6 +147,16 @@ example, set `CREWAI_DISABLE_TELEMETRY=true` in the process environment);
 workflow tracing and crew sharing are disabled. The Gemini endpoint and
 real-repository coverage have not been tested.
 
+`riskoutpost.ci.evaluate_ci` applies version validation and deterministic policy
+to the tracked evidence from `CrewAICIEvidenceWorkflow`. The launcher must bind
+the inventory snapshot and MCP servers to the same authorized repository and
+commit. Source timestamps in this CI result are the earliest local tool-result
+observation times, not upstream publication dates or cache ages. Missing or
+inconclusive calls remain incomplete; per-run cache and freshness reporting is
+not yet integrated. A proposed remediation is accepted only when the caller
+attests acceptance and its version validates; validation does not apply changes.
+The CI CLI and production launcher are not yet implemented.
+
 The earlier `riskoutpost.analysis.python_reachability.PythonReachabilityAnalyzer`
 only scans committed repository files for heuristic import/call references; it
 retains those references but returns `unknown` for vulnerability reachability.
