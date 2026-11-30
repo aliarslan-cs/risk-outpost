@@ -17,6 +17,8 @@ from riskoutpost.domain.models import (
     DependencyRecord,
     DomainModel,
     EpssEvidence,
+    EvidenceLookupStatus,
+    EvidenceSourceState,
     KevEvidence,
     ReachabilityEvidence,
 )
@@ -105,11 +107,44 @@ class CrewAICIEvidenceWorkflow:
             "get_kev_status": "KEV",
         }
         source_observed_at: dict[str, datetime] = {}
+        source_lookups: dict[str, list[EvidenceLookupStatus]] = {}
         errors: dict[str, str] = {}
         for item in result.evidence:
             source = source_names.get(item.request.name)
             if source and item.status != "available":
                 errors[source] = "One or more required tool calls were incomplete."
+            if source in {"OSV", "NVD", "EPSS", "KEV"}:
+                complete = (
+                    item.status == "available"
+                    and item.output is not None
+                    and item.observed_at is not None
+                    and item.cache is not None
+                )
+                if not complete:
+                    errors[source] = "One or more required lookups or cache metadata are missing."
+                source_lookups.setdefault(source, []).append(
+                    EvidenceLookupStatus(
+                        lookup=json.dumps(
+                            item.request.model_dump(mode="json"),
+                            sort_keys=True,
+                            separators=(",", ":"),
+                        ),
+                        state=(
+                            EvidenceSourceState.AVAILABLE
+                            if complete
+                            else EvidenceSourceState.UNAVAILABLE
+                        ),
+                        observed_at=item.observed_at,
+                        cache=item.cache,
+                        error=(
+                            None
+                            if complete
+                            else (
+                                item.error or f"Tool call {item.status} or cache metadata missing"
+                            )[:1024]
+                        ),
+                    )
+                )
             if source and item.status == "available" and item.observed_at is not None:
                 previous = source_observed_at.get(source)
                 source_observed_at[source] = (
@@ -194,5 +229,6 @@ class CrewAICIEvidenceWorkflow:
             signals=signals,
             source_errors=errors,
             source_observed_at=source_observed_at,
+            source_lookups=source_lookups,
             recommendation=result.recommendation,
         )

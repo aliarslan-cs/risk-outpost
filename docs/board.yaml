@@ -172,10 +172,13 @@ tasks:
       - "Approved by user and marked Done."
 
   - id: ARCH-03-15
-    state: Refinement
+    state: In Review
     title: Report cached intelligence status on each run
     description: Integrate the independent intelligence cache into run orchestration. Expose source status, cache age, and retrieval errors for each run, track required sources independently of agent output, and ensure failed, omitted, or stale required evidence cannot produce a complete-evidence result. Test cache hits, expiry, refresh failures, and multi-lookup source aggregation.
-    llm-comments: []
+    llm-comments:
+      - "Blocked: there is no run orchestration into which the existing IntelligenceCache and per-run source reporting can be integrated. ARCH-04-01 is blocked pending ARCH-03-10 and ARCH-03-12. Inspected cache, MCP server and run metadata; the MCP server invokes providers directly and no run-level aggregation exists. Validation not attempted. Complete and authorize the orchestration prerequisites before retrying this task."
+      - "User approved the orchestration prerequisites and requested this task."
+      - "Integrated the independent process-local cache into intelligence MCP calls without changing structured provider outputs. Per-run reports retain individual lookup status, retrieval time, cache age, hit and sanitized errors; omitted, failed, expired, missing-metadata and stale KEV evidence remains incomplete. Assumptions: cache TTL bounds evidence age; when caching is disabled, an uncached result may be used for up to one hour in the run; KEV catalog age remains limited to 30 days. Validation: 258 full-suite tests on Python 3.12 before the final metadata case; 88 final focused tests, Ruff and mypy passed; 87 focused tests passed on Python 3.13. No live provider or Gemini requests were made. A production launcher is not yet implemented."
 
   - id: ARCH-04-02
     state: Refinement

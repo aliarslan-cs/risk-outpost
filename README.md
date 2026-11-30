@@ -154,10 +154,11 @@ includes the recommendation, rationale and guardrail status. Suggested candidate
 are not accepted or applied, and invalid or unverifiable candidates cannot clear
 the gate. Conflicting caller and agent proposals are rejected. The launcher must bind
 the inventory snapshot and MCP servers to the same authorized repository and
-commit. Source timestamps in this CI result are the earliest local tool-result
-observation times, not upstream publication dates or cache ages. Missing or
-inconclusive calls remain incomplete; per-run cache and freshness reporting is
-not yet integrated. A proposed remediation is accepted only when the caller
+commit. Provider source records include each required lookup's status, original
+retrieval time, cache-hit flag and age at evaluation; a provider is unavailable
+if any required lookup is omitted, fails, is inconclusive, or is stale.
+Inventory and reachability timestamps are local observation times. A proposed
+remediation is accepted only when the caller
 attests acceptance and its version validates; validation does not apply changes.
 The CI CLI and production launcher are not yet implemented.
 
@@ -244,8 +245,12 @@ The configured TTL defaults to 60 minutes; zero disables caching. Results
 include retrieval time, cache age in seconds, and a cache-hit flag. Provider
 errors propagate unchanged, are not cached, and never return expired evidence.
 CISA catalog release freshness is also checked on cache hits. Cache contents do
-not persist across processes. Per-run status and completeness integration is
-future work.
+not persist across processes. The intelligence MCP server reuses one cache per
+process. CI reports lookup status and cache metadata independently of agent
+explanations and rechecks age at evaluation. Entries at or beyond their TTL are
+incomplete; when caching is disabled, freshly fetched evidence has a one-hour
+maximum age within the run. KEV catalog release age is also rechecked at
+evaluation, independently of cache age.
 
 ## Intelligence MCP server
 
@@ -270,9 +275,9 @@ environment's interpreter path when necessary:
 It exposes `query_osv` (with a `dependency` object), `get_nvd_cvss`,
 `get_epss_score`, and `get_kev_status` (each with a `cve_id`). Results retain
 provider evidence and provenance; an empty or missing result is distinct from
-an MCP tool error, which means evidence is unavailable. The server calls
-providers directly; it does not yet apply the independent cache or aggregate
-run-level evidence status. `query_osv` accepts the dependency fields `name`,
+an MCP tool error, which means evidence is unavailable. The server attaches cache
+metadata to the MCP result metadata without changing structured provider outputs.
+CI aggregates required lookup statuses and errors. `query_osv` accepts the dependency fields `name`,
 `ecosystem`, `version`, `is_direct`, and optional `scope`.
 
 The NVD key stays in server-side configuration and is not a tool argument.

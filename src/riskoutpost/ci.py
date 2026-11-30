@@ -9,6 +9,7 @@ from riskoutpost.domain.models import (
     CandidateFix,
     DecisionReason,
     DependencyRecord,
+    EvidenceLookupStatus,
     EvidenceSourceState,
     EvidenceSourceStatus,
     Finding,
@@ -21,6 +22,8 @@ from riskoutpost.domain.models import (
 )
 from riskoutpost.domain.policy import PolicyFinding, PolicyParameters, evaluate_gate
 from riskoutpost.domain.ports import CandidateVersionValidator
+
+_UNCACHED_MAX_AGE_SECONDS = 3600
 
 
 class CIEvaluationError(RuntimeError):
@@ -193,6 +196,52 @@ def evaluate_ci(
         raise CIEvaluationError("Signals do not match inventoried advisories")
     if set(candidates) - used_candidates:
         raise CIEvaluationError("Proposed candidate does not match an observed advisory")
+    required_sources.update(evidence.source_lookups)
+    evaluated_lookups: dict[str, list[EvidenceLookupStatus]] = {}
+    evaluated_at = datetime.now(UTC)
+    for name in required_sources & {"OSV", "NVD", "EPSS", "KEV"}:
+        lookups_for_source = evidence.source_lookups.get(name, [])
+        if not lookups_for_source:
+            errors[name] = "Required per-lookup cache evidence is missing."
+        if len({item.lookup for item in lookups_for_source}) != len(lookups_for_source):
+            raise CIEvaluationError(f"Duplicate {name} lookup status")
+        evaluated_lookups[name] = []
+        for lookup_status in lookups_for_source:
+            evaluated = lookup_status
+            if (
+                lookup_status.state is EvidenceSourceState.AVAILABLE
+                and lookup_status.cache is not None
+                and lookup_status.observed_at is not None
+            ):
+                elapsed = (evaluated_at - lookup_status.observed_at).total_seconds()
+                age = max(
+                    lookup_status.cache.age_seconds + max(elapsed, 0),
+                    (evaluated_at - lookup_status.cache.retrieved_at).total_seconds(),
+                )
+                metadata = lookup_status.cache.model_copy(update={"age_seconds": age})
+                max_age = metadata.ttl_seconds or _UNCACHED_MAX_AGE_SECONDS
+                if (
+                    elapsed < 0
+                    or metadata.retrieved_at > lookup_status.observed_at
+                    or age >= max_age
+                    or (name == "KEV" and metadata.provider_expires_at is None)
+                    or (
+                        metadata.provider_expires_at is not None
+                        and evaluated_at > metadata.provider_expires_at
+                    )
+                ):
+                    evaluated = EvidenceLookupStatus(
+                        lookup=lookup_status.lookup,
+                        state=EvidenceSourceState.UNAVAILABLE,
+                        observed_at=lookup_status.observed_at,
+                        cache=metadata,
+                        error="Cached evidence is stale or has a future observation time.",
+                    )
+                else:
+                    evaluated = lookup_status.model_copy(update={"cache": metadata})
+            if evaluated.state is not EvidenceSourceState.AVAILABLE:
+                errors[name] = f"One or more {name} lookups are unavailable or stale."
+            evaluated_lookups[name].append(evaluated)
     for name in required_sources:
         if name not in errors and name not in evidence.source_observed_at:
             errors[name] = "Source observation time is missing."
@@ -203,8 +252,20 @@ def evaluate_ci(
             state=(
                 EvidenceSourceState.UNAVAILABLE if name in errors else EvidenceSourceState.AVAILABLE
             ),
-            retrieved_at=None if name in errors else evidence.source_observed_at[name],
+            retrieved_at=(
+                None
+                if name in errors
+                else min(
+                    (
+                        item.cache.retrieved_at
+                        for item in evaluated_lookups.get(name, [])
+                        if item.cache
+                    ),
+                    default=evidence.source_observed_at[name],
+                )
+            ),
             error=errors.get(name),
+            lookups=evaluated_lookups.get(name, []),
         )
         for name in sorted(required_sources)
     ]

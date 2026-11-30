@@ -15,9 +15,9 @@ from mcp.client.stdio import stdio_client
 from mcp.shared.memory import create_connected_server_and_client_session
 from pydantic import SecretStr, TypeAdapter
 
-from riskoutpost.domain.models import DependencyRecord
-from riskoutpost.intelligence import epss, kev, nvd, osv
-from riskoutpost.intelligence.mcp_server import server
+from riskoutpost.domain.models import CacheMetadata, DependencyRecord
+from riskoutpost.intelligence import cache, epss, kev, nvd, osv
+from riskoutpost.intelligence.mcp_server import get_intelligence_cache, server
 
 CVE = "CVE-2021-44228"
 NOW = datetime(2026, 1, 2, tzinfo=UTC)
@@ -42,6 +42,7 @@ class FrozenDatetime(datetime):
 @pytest.fixture(autouse=True)
 def provider_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     """Use deterministic settings and timestamps without reading local credentials."""
+    get_intelligence_cache.cache_clear()
     settings = SimpleNamespace(provider_timeout_seconds=3.0, nvd_api_key=SecretStr("test-key"))
     for module, _ in TOOLS.values():
         monkeypatch.setattr(module, "get_settings", lambda: settings)
@@ -145,6 +146,11 @@ def test_tool_matches_direct_provider(monkeypatch: pytest.MonkeyPatch, name: str
             response = await session.call_tool(name, arguments)
             assert not response.isError
             assert response.structuredContent == expected
+            assert response.meta is not None
+            metadata = CacheMetadata.model_validate(response.meta["riskoutpost_cache"])
+            assert not metadata.cache_hit and metadata.age_seconds == 0
+            if name == "get_kev_status":
+                assert metadata.provider_expires_at == NOW - timedelta(days=1) + timedelta(days=30)
             assert "test-key" not in response.model_dump_json()
 
     anyio.run(check)
@@ -188,6 +194,54 @@ def test_nvd_rate_limit_is_visible(monkeypatch: pytest.MonkeyPatch) -> None:
             response = await session.call_tool("get_nvd_cvss", {"cve_id": CVE})
             assert response.isError
             assert "rate limit" in response.model_dump_json()
+
+    anyio.run(check)
+
+
+def test_cache_metadata_survives_mcp_hits_expiry_and_failed_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Expose cache age and refresh failures without changing provider output."""
+    clock = [100.0]
+    monkeypatch.setattr(cache, "monotonic", lambda: clock[0])
+    cache_instance = cache.IntelligenceCache(ttl_seconds=60)
+    monkeypatch.setattr(
+        "riskoutpost.intelligence.mcp_server.get_intelligence_cache", lambda: cache_instance
+    )
+    calls = [0]
+
+    def fetch(dependency: DependencyRecord) -> list:
+        """Return one successful result, then fail the expired refresh."""
+        calls[0] += 1
+        if calls[0] > 1:
+            raise osv.OSVError("fixture refresh failure")
+        return []
+
+    monkeypatch.setattr(osv, "query_advisories", fetch)
+
+    async def check() -> None:
+        """Observe a cache miss, hit, and expired refresh through MCP."""
+        async with create_connected_server_and_client_session(server) as session:
+            args = {"dependency": DEPENDENCY.model_dump(mode="json")}
+            first = await session.call_tool("query_osv", args)
+            assert first.structuredContent == {"advisories": []}
+            assert first.meta is not None
+            assert first.meta["riskoutpost_cache"]["cache_hit"] is False
+            clock[0] += 30
+            hit = await session.call_tool("query_osv", args)
+            assert hit.structuredContent == first.structuredContent
+            assert hit.meta is not None
+            assert hit.meta["riskoutpost_cache"]["cache_hit"] is True
+            assert hit.meta["riskoutpost_cache"]["age_seconds"] == 30
+            assert (
+                hit.meta["riskoutpost_cache"]["retrieved_at"]
+                == (first.meta["riskoutpost_cache"]["retrieved_at"])
+            )
+            clock[0] += 30
+            failed = await session.call_tool("query_osv", args)
+            assert failed.isError and failed.structuredContent is None
+            assert failed.meta is not None and failed.meta["riskoutpost_error"] == "OSVError"
+            assert calls[0] == 2
 
     anyio.run(check)
 

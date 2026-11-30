@@ -1,6 +1,7 @@
 """Exercise CI orchestration with deterministic, offline evidence."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 import pytest
 
@@ -22,12 +23,15 @@ from riskoutpost.domain.ci import (
 )
 from riskoutpost.domain.models import (
     AdvisoryEvidence,
+    CacheMetadata,
     CallSite,
     CandidateFix,
     CvssEvidence,
     DependencyRecord,
     EpssEvidence,
+    EvidenceLookupStatus,
     EvidenceProvenance,
+    EvidenceSourceState,
     GateDecision,
     GateStatus,
     KevEvidence,
@@ -48,6 +52,28 @@ ADVISORY = AdvisoryEvidence(
     advisory_id="CVE-2025-1234", affected_versions=["1"], provenance=PROVENANCE
 )
 TIMES = dict.fromkeys(("inventory", "OSV", "reachability", "NVD", "EPSS", "KEV"), NOW)
+
+
+def cache_lookups() -> dict[str, list[EvidenceLookupStatus]]:
+    """Provide fresh, independently recorded provider lookup metadata."""
+    observed = datetime.now(UTC) - timedelta(seconds=1)
+    return {
+        name: [
+            EvidenceLookupStatus(
+                lookup=f"{name}-fixture",
+                state=EvidenceSourceState.AVAILABLE,
+                observed_at=observed,
+                cache=CacheMetadata(
+                    retrieved_at=observed,
+                    age_seconds=0,
+                    cache_hit=False,
+                    ttl_seconds=3600,
+                    provider_expires_at=observed + timedelta(days=1) if name == "KEV" else None,
+                ),
+            )
+        ]
+        for name in ("OSV", "NVD", "EPSS", "KEV")
+    }
 
 
 class FakeWorkflow:
@@ -109,6 +135,7 @@ def evidence(
             )
         ],
         source_observed_at=TIMES,
+        source_lookups=cache_lookups(),
     )
 
 
@@ -118,10 +145,167 @@ def test_clean_inventory_passes() -> None:
         dependencies=[DEPENDENCY],
         advisory_lookups=[AdvisoryLookup(dependency=DEPENDENCY, advisories=[])],
         source_observed_at=TIMES,
+        source_lookups={"OSV": cache_lookups()["OSV"]},
     )
     result = run(clean)
     assert result.status is GateStatus.PASS
     assert result.evidence_complete
+
+
+def test_cache_hit_age_and_retrieval_time_are_reported() -> None:
+    """Report the original retrieval and updated age for cached intelligence."""
+    data = CIEvidence(
+        commit_sha=COMMIT,
+        dependencies=[DEPENDENCY],
+        advisory_lookups=[AdvisoryLookup(dependency=DEPENDENCY, advisories=[])],
+        source_observed_at=TIMES,
+        source_lookups={"OSV": cache_lookups()["OSV"]},
+    )
+    lookup = data.source_lookups["OSV"][0]
+    assert lookup.cache is not None and lookup.observed_at is not None
+    retrieved = lookup.observed_at - timedelta(seconds=30)
+    lookup.cache = CacheMetadata(
+        retrieved_at=retrieved, age_seconds=30, cache_hit=True, ttl_seconds=3600
+    )
+    result = run(data)
+    source = next(item for item in result.run.evidence_sources if item.provider == "OSV")
+    assert result.status is GateStatus.PASS and result.evidence_complete
+    assert source.retrieved_at == retrieved
+    assert source.lookups[0].cache is not None
+    assert source.lookups[0].cache.cache_hit
+    assert source.lookups[0].cache.age_seconds >= 31
+
+
+@pytest.mark.parametrize("ttl", [60, 0])
+def test_expired_evidence_at_evaluation_cannot_pass(ttl: int) -> None:
+    """Treat evidence that ages out during the run as incomplete."""
+    data = CIEvidence(
+        commit_sha=COMMIT,
+        dependencies=[DEPENDENCY],
+        advisory_lookups=[AdvisoryLookup(dependency=DEPENDENCY, advisories=[])],
+        source_observed_at=TIMES,
+        source_lookups={"OSV": cache_lookups()["OSV"]},
+    )
+    lookup = data.source_lookups["OSV"][0]
+    lookup.observed_at = datetime.now(UTC) - timedelta(seconds=3601 if ttl == 0 else 61)
+    lookup.cache = CacheMetadata(
+        retrieved_at=lookup.observed_at, age_seconds=0, cache_hit=False, ttl_seconds=ttl
+    )
+    result = run(data)
+    source = next(item for item in result.run.evidence_sources if item.provider == "OSV")
+    assert result.status is GateStatus.WARN and not result.evidence_complete
+    assert source.state is EvidenceSourceState.UNAVAILABLE
+    assert source.lookups[0].error and "stale" in source.lookups[0].error
+
+
+def test_multiple_lookups_preserve_failures_and_prevent_complete_evidence() -> None:
+    """Do not hide one failed lookup behind another successful provider lookup."""
+    data = CIEvidence(
+        commit_sha=COMMIT,
+        dependencies=[DEPENDENCY],
+        advisory_lookups=[AdvisoryLookup(dependency=DEPENDENCY, advisories=[])],
+        source_observed_at=TIMES,
+        source_lookups={"OSV": cache_lookups()["OSV"]},
+    )
+    data.source_lookups["OSV"].append(
+        EvidenceLookupStatus(
+            lookup="another-package",
+            state=EvidenceSourceState.UNAVAILABLE,
+            error="Intelligence provider retrieval failed (OSVError)",
+        )
+    )
+    result = run(data)
+    source = next(item for item in result.run.evidence_sources if item.provider == "OSV")
+    assert not result.evidence_complete
+    assert source.state is EvidenceSourceState.UNAVAILABLE
+    assert len(source.lookups) == 2
+    assert "OSVError" in (source.lookups[1].error or "")
+
+
+@pytest.mark.parametrize("status", ["failed", "omitted"])
+def test_adapter_aggregates_required_lookups_independently(
+    status: Literal["failed", "omitted"],
+) -> None:
+    """Keep a missing or failed package lookup visible beside a successful one."""
+    second = DEPENDENCY.model_copy(update={"name": "another"})
+    first_args = {"dependency": DEPENDENCY.model_dump(mode="json")}
+    second_args = {"dependency": second.model_dump(mode="json")}
+    cache_status = cache_lookups()["OSV"][0]
+    investigation = InvestigationResult(
+        mode="ci",
+        explanation=Explanation(explanation="Everything is safe"),
+        evidence=[
+            ToolEvidence(
+                request=RequiredToolCall(name="inventory_dependencies"),
+                status="available",
+                output={"dependencies": [first_args["dependency"], second_args["dependency"]]},
+                observed_at=datetime.now(UTC),
+            ),
+            ToolEvidence(
+                request=RequiredToolCall(name="query_osv", arguments=first_args),
+                status="available",
+                output={"advisories": []},
+                observed_at=cache_status.observed_at,
+                cache=cache_status.cache,
+            ),
+            ToolEvidence(
+                request=RequiredToolCall(name="query_osv", arguments=second_args),
+                status=status,
+                error="OSVError" if status == "failed" else None,
+            ),
+        ],
+    )
+    result = run(CrewAICIEvidenceWorkflow._convert(COMMIT, investigation))
+    source = next(item for item in result.run.evidence_sources if item.provider == "OSV")
+    assert result.status is GateStatus.WARN and not result.evidence_complete
+    assert len(source.lookups) == 2
+    assert source.lookups[0].state is EvidenceSourceState.AVAILABLE
+    assert source.lookups[1].state is EvidenceSourceState.UNAVAILABLE
+    assert source.lookups[1].error == (
+        "OSVError" if status == "failed" else "Tool call omitted or cache metadata missing"
+    )
+
+
+def test_missing_cache_metadata_cannot_look_complete() -> None:
+    """Reject an otherwise successful provider result without cache provenance."""
+    dep = DEPENDENCY.model_dump(mode="json")
+    investigation = InvestigationResult(
+        mode="ci",
+        explanation=Explanation(explanation="fixture"),
+        evidence=[
+            ToolEvidence(
+                request=RequiredToolCall(name="inventory_dependencies"),
+                status="available",
+                output={"dependencies": [dep]},
+                observed_at=datetime.now(UTC),
+            ),
+            ToolEvidence(
+                request=RequiredToolCall(name="query_osv", arguments={"dependency": dep}),
+                status="available",
+                output={"advisories": []},
+                observed_at=datetime.now(UTC),
+            ),
+        ],
+    )
+    result = run(CrewAICIEvidenceWorkflow._convert(COMMIT, investigation))
+    source = next(item for item in result.run.evidence_sources if item.provider == "OSV")
+    assert result.status is GateStatus.WARN and not result.evidence_complete
+    assert "cache metadata missing" in (source.lookups[0].error or "")
+
+
+def test_expired_kev_catalog_is_incomplete_even_with_fresh_cache() -> None:
+    """Keep catalog freshness independent from the cache entry's TTL."""
+    data = evidence(ReachabilityState.NOT_FOUND_IN_SCOPE)
+    lookup = data.source_lookups["KEV"][0]
+    assert lookup.cache is not None
+    lookup.cache = lookup.cache.model_copy(
+        update={"provider_expires_at": datetime.now(UTC) - timedelta(seconds=1)}
+    )
+    result = run(data)
+    source = next(item for item in result.run.evidence_sources if item.provider == "KEV")
+    assert not result.evidence_complete
+    assert source.state is EvidenceSourceState.UNAVAILABLE
+    assert source.lookups[0].error and "stale" in source.lookups[0].error
 
 
 @pytest.mark.parametrize(("kev", "epss"), [(True, 0.01), (False, 0.11)])
@@ -224,6 +408,7 @@ def test_coordinator_can_raise_a_clean_gate_decision(recommendation: GateStatus)
         dependencies=[DEPENDENCY],
         advisory_lookups=[AdvisoryLookup(dependency=DEPENDENCY, advisories=[])],
         source_observed_at=TIMES,
+        source_lookups={"OSV": cache_lookups()["OSV"]},
         recommendation=GateRecommendation(status=recommendation, rationale="Risk warrants review."),
     )
     result = evaluate_ci(

@@ -4,6 +4,7 @@ import json
 import re
 import threading
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 
 import anyio
@@ -13,7 +14,7 @@ from mcp import ClientSession, McpError
 from pydantic import BaseModel, PrivateAttr, ValidationError
 
 from riskoutpost.analysis.mcp_server import AnalysisInput
-from riskoutpost.domain.models import ReachabilityEvidence
+from riskoutpost.domain.models import CacheMetadata, ReachabilityEvidence
 from riskoutpost.intelligence.epss import EPSSResult
 from riskoutpost.intelligence.kev import KEVResult
 from riskoutpost.intelligence.mcp_server import CVEInput, OSVInput, OSVResult
@@ -140,6 +141,13 @@ class ScopedMCPTools:
 
     def call(self, name: str, arguments: dict[str, Any]) -> str:
         """Validate and execute one bounded allowlisted call."""
+        output, _ = self.call_with_metadata(name, arguments)
+        return output
+
+    def call_with_metadata(
+        self, name: str, arguments: dict[str, Any]
+    ) -> tuple[str, CacheMetadata | None]:
+        """Return validated tool output and its cache metadata, when provided."""
         spec = _TOOLS.get(name)
         if spec is None or (spec.server == "repository" and not self._include_repository_content):
             raise MCPToolError("MCP tool is not allowed")
@@ -155,7 +163,8 @@ class ScopedMCPTools:
             self._remaining -= 1
         return self._portal.call(self._call, name, request)
 
-    async def _call(self, name: str, arguments: dict[str, Any]) -> str:
+    async def _call(self, name: str, arguments: dict[str, Any]) -> tuple[str, CacheMetadata | None]:
+        """Call an MCP server and validate both evidence and cache metadata."""
         spec = _TOOLS[name]
         try:
             with anyio.fail_after(self._timeout):
@@ -169,7 +178,12 @@ class ScopedMCPTools:
             anyio.BrokenResourceError,
         ) as exc:
             raise MCPToolError("MCP server is unavailable") from exc
-        if result.isError or result.structuredContent is None:
+        if result.isError:
+            code = (result.meta or {}).get("riskoutpost_error")
+            if code in {"OSVError", "NVDError", "NVDRateLimitError", "EPSSError", "KEVError"}:
+                raise MCPToolError(f"Intelligence provider retrieval failed ({code})")
+            raise MCPToolError("MCP tool call failed")
+        if result.structuredContent is None:
             raise MCPToolError("MCP tool call failed or returned no structured evidence")
         try:
             raw = json.dumps(result.structuredContent, ensure_ascii=True)
@@ -191,7 +205,15 @@ class ScopedMCPTools:
         output = value.model_dump_json()
         if len(output.encode("utf-8")) > _MAX_OUTPUT:
             raise MCPToolError("MCP tool output exceeds the size limit")
-        return output
+        raw_cache = (result.meta or {}).get("riskoutpost_cache")
+        try:
+            metadata = CacheMetadata.model_validate(raw_cache) if raw_cache is not None else None
+        except ValidationError as exc:
+            raise MCPToolError("MCP tool returned invalid cache metadata") from exc
+        if isinstance(value, KEVResult) and metadata is not None:
+            if metadata.provider_expires_at != value.catalog_released_at + timedelta(days=30):
+                raise MCPToolError("KEV cache metadata does not match the catalog expiry")
+        return output, metadata
 
 
 class _CrewAITool(BaseTool):
@@ -205,3 +227,7 @@ class _CrewAITool(BaseTool):
 
     def _run(self, **kwargs: Any) -> str:
         return self._gateway.call(self.name, kwargs)
+
+    def call_with_metadata(self, arguments: dict[str, Any]) -> tuple[str, CacheMetadata | None]:
+        """Execute a recorded call without exposing transport metadata to the model."""
+        return self._gateway.call_with_metadata(self.name, arguments)

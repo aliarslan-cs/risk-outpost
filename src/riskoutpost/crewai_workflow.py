@@ -16,9 +16,9 @@ from pydantic import Field, PrivateAttr, ValidationError
 
 from riskoutpost.analysis.inventory import inventory_dependencies
 from riskoutpost.analysis.python_call_graph import _AnalysisError, _safe_path
-from riskoutpost.crewai_tools import MCPToolError, ScopedMCPTools
+from riskoutpost.crewai_tools import MCPToolError, ScopedMCPTools, _CrewAITool
 from riskoutpost.domain.ci import GateRecommendation
-from riskoutpost.domain.models import DependencyRecord, DomainModel
+from riskoutpost.domain.models import CacheMetadata, DependencyRecord, DomainModel
 from riskoutpost.intelligence.mcp_server import OSVResult
 from riskoutpost.repository.mcp_server import EmptyInput
 from riskoutpost.settings import Settings
@@ -49,6 +49,7 @@ class ToolEvidence(DomainModel):
     output: dict[str, Any] | None = None
     error: str | None = None
     observed_at: datetime | None = None
+    cache: CacheMetadata | None = None
 
 
 class Explanation(DomainModel):
@@ -152,10 +153,15 @@ class _RecordedTool(BaseTool):
         self._ledger = ledger
 
     def _run(self, **kwargs: Any) -> str:
+        """Record the validated response and its transport-level cache metadata."""
         normalized = self.args_schema.model_validate(kwargs).model_dump(mode="json")
         request = RequiredToolCall(name=self.name, arguments=normalized)
         try:
-            response = self._delegate.run(**normalized)
+            if isinstance(self._delegate, _CrewAITool):
+                response, metadata = self._delegate.call_with_metadata(normalized)
+            else:
+                response = self._delegate.run(**normalized)
+                metadata = None
         except (MCPToolError, ValueError) as exc:
             self._ledger.record(ToolEvidence(request=request, status="failed", error=str(exc)))
             raise
@@ -179,6 +185,7 @@ class _RecordedTool(BaseTool):
                 status="inconclusive" if inconclusive else "available",
                 output=output,
                 observed_at=datetime.now(UTC),
+                cache=metadata,
             )
         )
         return response

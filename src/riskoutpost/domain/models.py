@@ -63,6 +63,58 @@ class EvidenceSourceState(StrEnum):
     NOT_REQUESTED = "not_requested"
 
 
+class CacheMetadata(DomainModel):
+    """Describe the provider retrieval and cache state at tool response time."""
+
+    retrieved_at: datetime
+    age_seconds: float = Field(ge=0, allow_inf_nan=False)
+    cache_hit: bool = Field(strict=True)
+    ttl_seconds: int = Field(ge=0, le=86400, strict=True)
+    provider_expires_at: datetime | None = None
+
+    @field_validator("retrieved_at", "provider_expires_at")
+    @classmethod
+    def validate_times(cls, value: datetime | None) -> datetime | None:
+        """Require timezone-aware retrieval and provider expiry times."""
+        return _require_aware_timestamp(value) if value is not None else None
+
+    @model_validator(mode="after")
+    def validate_cache_hit(self) -> Self:
+        """Reject a cache hit when caching is disabled."""
+        if self.cache_hit and self.ttl_seconds == 0:
+            raise ValueError("disabled cache cannot return a hit")
+        return self
+
+
+class EvidenceLookupStatus(DomainModel):
+    """Report one independently required provider lookup."""
+
+    lookup: str = Field(min_length=1, max_length=65536)
+    state: EvidenceSourceState
+    observed_at: datetime | None = None
+    cache: CacheMetadata | None = None
+    error: str | None = Field(default=None, min_length=1, max_length=1024)
+
+    @field_validator("observed_at")
+    @classmethod
+    def validate_observed_at(cls, value: datetime | None) -> datetime | None:
+        """Require an unambiguous observation time."""
+        return _require_aware_timestamp(value) if value is not None else None
+
+    @model_validator(mode="after")
+    def validate_details(self) -> Self:
+        """Require metadata for available lookups and an error for failures."""
+        if self.state is EvidenceSourceState.AVAILABLE:
+            if self.observed_at is None or self.cache is None or self.error is not None:
+                raise ValueError("available lookup requires observation and cache metadata")
+        elif self.state is EvidenceSourceState.UNAVAILABLE:
+            if self.error is None:
+                raise ValueError("unavailable lookup requires an error")
+        else:
+            raise ValueError("required lookups must be available or unavailable")
+        return self
+
+
 class EvidenceSourceStatus(DomainModel):
     """Record successful, failed, or intentionally skipped evidence retrieval."""
 
@@ -70,6 +122,7 @@ class EvidenceSourceStatus(DomainModel):
     state: EvidenceSourceState
     retrieved_at: datetime | None = None
     error: str | None = Field(default=None, min_length=1)
+    lookups: list[EvidenceLookupStatus] = Field(default_factory=list)
 
     @field_validator("retrieved_at")
     @classmethod

@@ -11,6 +11,7 @@ from riskoutpost.domain.models import (
     DependencyRecord,
     DomainModel,
     EpssEvidence,
+    EvidenceLookupStatus,
     GateDecision,
     GateStatus,
     KevEvidence,
@@ -61,6 +62,7 @@ class CIEvidence(DomainModel):
     signals: list[FindingSignals] = Field(default_factory=list)
     source_errors: dict[str, str] = Field(default_factory=dict)
     source_observed_at: dict[str, datetime] = Field(default_factory=dict)
+    source_lookups: dict[str, list[EvidenceLookupStatus]] = Field(default_factory=dict)
     recommendation: GateRecommendation | None = None
 
     @field_validator("source_observed_at")

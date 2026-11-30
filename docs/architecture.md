@@ -72,9 +72,11 @@ See [MCP and tool research](./mcp-research.md) for conditional candidates, direc
 Normalize tool results into validated evidence records with upstream identifiers, source URLs, retrieval timestamps, and errors. Cache by ecosystem, package, version, and advisory where appropriate; expose cache age and refresh failures. Keep underlying tools and contracts usable independently of CrewAI for the later transition.
 
 The independent `IntelligenceCache` offers bounded in-memory caching for the four
-provider tools, including retrieval time and cache age. Errors propagate without
-serving expired data; KEV catalog freshness is checked separately. Run-level
-source aggregation and completeness remain the responsibility of orchestration.
+provider tools, including retrieval time and cache age. The intelligence MCP
+server retains one cache per process and attaches metadata to each result.
+Errors do not serve expired data. CI tracks every required lookup independently
+of agent output, rechecks cache age and KEV catalog freshness at evaluation,
+and aggregates failures and omissions into incomplete provider status.
 
 ### Repository and reachability analysis
 

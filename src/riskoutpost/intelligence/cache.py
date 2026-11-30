@@ -79,10 +79,16 @@ class IntelligenceCache:
         ttl = get_settings().cache_ttl_seconds if ttl_seconds is None else ttl_seconds
         if ttl < 0:
             raise ValueError("ttl_seconds must not be negative")
+        self._ttl_seconds = ttl
         self._osv: _Cache[list[AdvisoryEvidence]] = _Cache(ttl)
         self._nvd: _Cache[nvd.NVDResult] = _Cache(ttl)
         self._epss: _Cache[epss.EPSSResult] = _Cache(ttl)
         self._kev: _Cache[kev.KEVResult] = _Cache(ttl)
+
+    @property
+    def ttl_seconds(self) -> int:
+        """Return the cache lifetime configured for this instance."""
+        return self._ttl_seconds
 
     def query_advisories(
         self, dependency: DependencyRecord
