@@ -134,12 +134,12 @@ provider retention and tracing configuration before using external services.
 The workflow requires initialized, scoped sessions supplied by a trusted
 launcher; no production launcher is included.
 
-`riskoutpost.crewai_workflow.investigate` runs a CI or triage investigation
-with the existing inventory adapter and these tools. Its explanation is
-untrusted; separately recorded evidence shows calls that were available,
-failed, omitted or inconclusive. The host must provide any additional required
-calls, check all statuses and limitations, and apply deterministic validation
-and policy separately. `create_gemini_llm(get_settings())` configures Gemini
+`riskoutpost.crewai_workflow.investigate` runs dependency, reachability and risk
+investigators followed by a coordinating agent. The coordinator recommends
+`PASS`, `WARN` or `BLOCK` with a rationale and optional candidate versions.
+Its output is untrusted; separately recorded evidence shows calls that were
+available, failed, omitted or inconclusive. The host must provide additional
+required calls and apply validation and policy. `create_gemini_llm(get_settings())` configures Gemini
 without calling it; an actual investigation sends prompts and exposed tool
 results to Google. Repository inspection remains opt-in as described above.
 Disable CrewAI telemetry before starting the process if not wanted (for
@@ -147,8 +147,12 @@ example, set `CREWAI_DISABLE_TELEMETRY=true` in the process environment);
 workflow tracing and crew sharing are disabled. The Gemini endpoint and
 real-repository coverage have not been tested.
 
-`riskoutpost.ci.evaluate_ci` applies version validation and deterministic policy
-to the tracked evidence from `CrewAICIEvidenceWorkflow`. The launcher must bind
+`riskoutpost.ci.evaluate_ci` validates suggested versions and applies deterministic
+policy to the tracked evidence from `CrewAICIEvidenceWorkflow`. The coordinator
+can recommend a stricter decision but cannot relax the Python policy; the result
+includes the recommendation, rationale and guardrail status. Suggested candidates
+are not accepted or applied, and invalid or unverifiable candidates cannot clear
+the gate. Conflicting caller and agent proposals are rejected. The launcher must bind
 the inventory snapshot and MCP servers to the same authorized repository and
 commit. Source timestamps in this CI result are the earliest local tool-result
 observation times, not upstream publication dates or cache ages. Missing or

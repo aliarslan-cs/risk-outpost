@@ -15,8 +15,9 @@ same tools directly without CrewAI or MCP. Reuse the existing OSV adapter.
 
 CrewAI does not itself guarantee accurate reachability analysis. Tool coverage
 and limitations must be visible, and inconclusive results should be reported as
-unknown. Deterministic version validation and gate decisions are recommended
-guardrails, even for the MVP.
+unknown. Specialized agents investigate and a coordinator recommends a gate
+outcome; deterministic version validation and policy provide a safety floor.
+The coordinator can make the final result stricter, but not relax that floor.
 
 The [architecture](./architecture.md) and [board](./board.yaml) describe the
 planned MVP implementation.
@@ -26,12 +27,12 @@ planned MVP implementation.
 - Implement independent intelligence tools and expose OSV, NVD, EPSS, and KEV
   through one thin MCP server. Choose and verify suitable read-only repository
   and reachability tools or integrations.
-- Connect them to a simple CrewAI workflow with bounded access and structured,
-  validated results.
+- Connect them to specialized CrewAI investigators and a coordinator with
+  bounded access and structured, validated results.
 - Preserve evidence provenance and surface tool failures and unknown
   reachability explicitly.
-- Keep version checks and PASS/WARN/BLOCK rules deterministic; require human
-  approval for repository changes.
+- Keep version checks and minimum PASS/WARN/BLOCK guardrails deterministic;
+  require human approval for repository changes.
 - Test the workflow with mocked tools and representative failures.
 
 ## Later: Python-led workflow
@@ -40,5 +41,6 @@ planned MVP implementation.
   same tools and result contracts.
 - Remove CrewAI and the intelligence MCP transport from that workflow, or keep
   them only where they provide value.
-- Verify that the Python-led workflow preserves policy outcomes, evidence
-  handling, and security boundaries.
+- Verify that the Python-led workflow preserves deterministic safety guardrails,
+  evidence handling, and security boundaries. It will need its own replacement
+  for agent recommendations if equivalent recommendations are required.

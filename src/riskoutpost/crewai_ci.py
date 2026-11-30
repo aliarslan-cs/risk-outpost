@@ -63,6 +63,7 @@ class CrewAICIEvidenceWorkflow:
         gateway: ScopedMCPTools,
         llm: BaseLLM,
     ) -> None:
+        """Bind the workflow to the launcher's authorized snapshot and tools."""
         if gateway.commit_sha != commit_sha:
             raise ValueError("Gateway commit differs from the authorized workflow scope")
         self._repository = repository
@@ -73,6 +74,7 @@ class CrewAICIEvidenceWorkflow:
         self._llm = llm
 
     def collect(self, repository: str, commit_sha: str) -> CIEvidence:
+        """Collect tracked evidence and the coordinator's recommendation."""
         if repository != self._repository or commit_sha != self._commit_sha:
             raise ValueError("CI request differs from the authorized workflow scope")
         result = investigate(
@@ -86,6 +88,7 @@ class CrewAICIEvidenceWorkflow:
 
     @staticmethod
     def _convert(commit_sha: str, result: InvestigationResult) -> CIEvidence:
+        """Convert observed tool results without trusting agent assertions."""
         if result.mode != "ci":
             raise ValueError("CI evaluation requires a CI investigation")
         records = {
@@ -191,4 +194,5 @@ class CrewAICIEvidenceWorkflow:
             signals=signals,
             source_errors=errors,
             source_observed_at=source_observed_at,
+            recommendation=result.recommendation,
         )

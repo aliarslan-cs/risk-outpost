@@ -145,27 +145,31 @@ tasks:
       - "Approved by user and marked Done."
 
   - id: ARCH-05-02
-    state: In Review
+    state: Done
     title: Validate candidate versions against advisories
     description: Implement the ecosystem-neutral CandidateVersionValidator contract using PyPI and Python packaging version semantics to verify a proposed version exists, is strictly newer than the installed version, and is outside affected ranges while satisfying an advisory fixed range. Interpret structured range events and explicit affected versions; treat unsupported or incomplete evidence as unknown. Reject ambiguous or unavailable evidence and cover boundary versions with unit tests.
     llm-comments:
       - "Implemented PyPI CandidateVersionValidator with registry provenance, PEP 440 upgrade ordering, structured ECOSYSTEM events, explicit affected versions, fixed-interval checks and conservative unknown results for unsupported or incomplete evidence. Assumptions: advisory evidence is already matched to the dependency; registry existence does not guarantee installability and includes yanked/fileless releases; a limit does not establish safety beyond it. Validation: 53 focused tests passed, including fixed boundaries, reintroduction, explicit affected versions, incomplete ranges and registry failures; mypy, Ruff lint and changed-file formatting passed."
+      - "Approved by user and marked Done."
 
   - id: ARCH-05-03
-    state: In Review
+    state: Done
     title: Implement deterministic gate policy
     description: Implement policy code independent of CrewAI that maps reachability, KEV, EPSS, advisory, fix, regression, and evidence-completeness inputs to PASS/WARN/BLOCK with stable reason codes. Test KEV and above-threshold reachable findings block, verified non-reachable findings warn, and configured unknown-evidence behavior is honored.
     llm-comments:
       - "Implemented deterministic policy with stable reasons for reachable KEV/high-EPSS findings, verified non-reachability, missing evidence, candidate validation, fix availability, major upgrades and regression outcomes. Assumptions: callers independently establish evidence completeness, fix availability and acceptance, major-version changes and regression applicability; accepted remediation requires a validated candidate; EPSS must strictly exceed the threshold. Validation: 34 focused policy, domain and version tests passed; mypy, Ruff lint, changed-file formatting and git diff --check passed."
+      - "Approved by user and marked Done."
 
   - id: ARCH-04-01
-    state: In Review
+    state: Done
     title: Implement the CI evaluation use case
     description: Run the CrewAI workflow to gather dependency, intelligence, and reachability evidence for a supplied repository commit, then invoke deterministic version validation and policy. Depend on ecosystem-neutral ports rather than Python-specific implementations. Validate outputs and track required sources independently of agent output so omitted, failed, or inconclusive calls remain incomplete. Return the versioned decision contract and per-source completeness; add unit tests using fake tools without network access.
     llm-comments:
       - "Blocked: the requested CrewAI evidence workflow and approved MCP-to-CrewAI integration do not exist; ARCH-03-10 and ARCH-03-12 remain in Refinement. Inspected source, dependency manifest and tests; no CrewAI implementation or dependency is present, so a fake orchestration layer would not satisfy this task. Validation not attempted. Move those prerequisite tasks to Todo and authorize work on them before retrying this task."
       - "User authorized the prerequisites; ARCH-03-10 and ARCH-03-12 are implemented and in review. Reassessing the CI use case."
       - "Implemented ecosystem-neutral CI evidence and policy evaluation with a tracked CrewAI adapter, conservative multi-CVE aggregation, commit checks and deterministic candidate validation. Assumptions: a trusted launcher binds snapshot and servers to the authorized repository and commit; source times record tool-result observations, not cache age; accepted remediation is caller-attested. Per-run cache/freshness integration remains ARCH-03-15. Validation: offline CI, workflow, tool and policy tests pass on Python 3.12 and 3.13; Ruff and mypy pass. No production launcher or live Gemini calls were tested."
+      - "User requested agent-led recommendations with deterministic safety guardrails. CI now preserves coordinator reasoning and the policy floor, accepts stricter recommendations, validates suggested candidates, and rejects conflicting proposals. Validation: 249 offline tests on Python 3.12; 52 focused tests on Python 3.13; Ruff and mypy passed. No live model call was made."
+      - "Approved by user and marked Done."
 
   - id: ARCH-03-15
     state: Refinement
@@ -198,23 +202,26 @@ tasks:
     llm-comments: []
 
   - id: ARCH-03-10
-    state: In Review
+    state: Done
     title: Add CrewAI-led evidence orchestration
-    description: Implement simple CrewAI workflows for CI and triage that invoke approved tools and MCP integrations for inventory, advisory intelligence, repository inspection, and reachability, and explain findings. Reuse the existing inventory adapter and invoke the shared intelligence MCP server. Validate structured evidence and outputs, limit calls and inputs, and report omitted or failed required tools explicitly. Keep version validation and final policy decisions in Python; agents must not access secrets, execute arbitrary commands, change gate status, or perform GitHub writes. Test tool orchestration and boundaries with mocks.
+    description: Implement multi-agent CrewAI workflows for CI and triage that invoke approved tools and MCP integrations for inventory, advisory intelligence, repository inspection, and reachability, and provide reasoned gate recommendations and candidate suggestions. Reuse the existing inventory adapter and invoke the shared intelligence MCP server. Validate structured evidence and outputs, limit calls and inputs, and report omitted or failed required tools explicitly. Keep version validation and minimum safety enforcement in Python; agents must not access secrets, execute arbitrary commands, override guardrails, or perform GitHub writes. Test tool orchestration and boundaries with mocks.
     llm-comments:
       - "Blocked pending ARCH-03-12: the required approved, bounded CrewAI MCP tool integration is not yet implemented. User authorized ARCH-03-10 and ARCH-03-12 for work; complete the integration first and then retry orchestration. Validation not attempted."
       - "User may configure their own Gemini account and decide what their application sends. Development and validation will not send repository code or credentials to a third party."
       - "ARCH-03-12 is implemented and in review. Resuming the authorized orchestration task."
       - "Implemented CI and triage CrewAI investigations over the trusted inventory and scoped MCP tools, with independent required-call records for omissions, failures, inconclusive results and missing CVE aliases. Agent explanations cannot set policy. Gemini configuration uses the OpenAI-compatible endpoint, keeps the key out of model/agent serialization, and does not expose repository inspection by default; callers must supply trusted sessions and independently check all evidence and limitations. Validation: 225 full-suite tests and 10 focused workflow tests passed on Python 3.12; 17 integration tests passed on Python 3.13; mypy and Ruff passed. Exercised a real crew with an offline fake model and Gemini with a mock HTTP transport; no live Gemini request was made. A production launcher and CI use-case integration are still separate tasks."
+      - "User requested specialized agents and a coordinator with meaningful gate recommendations. Added sequential dependency, reachability, and intelligence investigators with scoped tools and a coordinator that receives their reports. Tool evidence remains independently tracked; coordinator outputs are untrusted and cannot relax Python guardrails. Offline tests exercise real CrewAI task handoffs and tool calls. The production launcher remains outstanding; no live Gemini call was made."
+      - "Approved by user and marked Done."
 
   - id: ARCH-03-12
-    state: In Review
+    state: Done
     title: Connect approved MCP tools to CrewAI
     description: Connect the shared intelligence MCP server from ARCH-03-14 and verify and connect suitable MCP servers for other capabilities, including read-only Git/GitHub repository inspection, using the ARCH-03-13 research. Expose only the required tools to CrewAI. Scope repository access to the authorized repository and commit, keep credentials outside prompts, bound calls and outputs, and treat responses as untrusted. Test allowed and denied tools, scope enforcement, malformed responses, timeouts, and server failures.
     llm-comments:
       - "Initially blocked by an incorrect assumption that Gemini could not be configured for the user's own workflow; the user clarified authorization."
       - "User authorized Gemini for their own repository. Proceed with offline, mocked integration tests; do not send repository content or credentials during development. Python 3.12-3.13 restriction was authorized."
       - "Implemented allowlisted CrewAI adapters for trusted, initialized intelligence, repository and reachability MCP sessions with bounded calls, input/output, timeouts, scope checks and validated evidence. Repository inspection is disabled unless explicitly enabled by the trusted launcher; analysis can still reveal paths and symbols. The launcher must authorize and bind servers, keep credentials outside prompts, and manage session lifetimes; orchestration and Gemini execution are not yet connected. Added ignored local Gemini configuration template and restricted Python to 3.12-3.13 for CrewAI compatibility. Validation: 216 full-suite tests passed on Python 3.12, 18 focused tests on Python 3.13, plus mypy, Ruff lint and changed-file formatting. Tests used local fixtures and a mocked LLM; no repository code or credentials were sent to Gemini."
+      - "Approved by user and marked Done."
 
   - id: ARCH-04-06
     state: Refinement

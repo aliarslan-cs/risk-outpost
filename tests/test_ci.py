@@ -12,7 +12,14 @@ from riskoutpost.crewai_workflow import (
     RequiredToolCall,
     ToolEvidence,
 )
-from riskoutpost.domain.ci import AdvisoryLookup, CIEvidence, FindingSignals, ProposedCandidate
+from riskoutpost.domain.ci import (
+    AdvisoryLookup,
+    CIEvidence,
+    FindingSignals,
+    GateRecommendation,
+    ProposedCandidate,
+    SuggestedCandidate,
+)
 from riskoutpost.domain.models import (
     AdvisoryEvidence,
     CallSite,
@@ -207,6 +214,84 @@ def test_adapter_tracks_missing_calls_instead_of_trusting_explanation() -> None:
         "EPSS",
         "KEV",
     }
+
+
+@pytest.mark.parametrize("recommendation", [GateStatus.WARN, GateStatus.BLOCK])
+def test_coordinator_can_raise_a_clean_gate_decision(recommendation: GateStatus) -> None:
+    """Let the coordinator make a stricter decision while preserving its rationale."""
+    clean = CIEvidence(
+        commit_sha=COMMIT,
+        dependencies=[DEPENDENCY],
+        advisory_lookups=[AdvisoryLookup(dependency=DEPENDENCY, advisories=[])],
+        source_observed_at=TIMES,
+        recommendation=GateRecommendation(status=recommendation, rationale="Risk warrants review."),
+    )
+    result = evaluate_ci(
+        repository="example",
+        commit_sha=COMMIT,
+        workflow=FakeWorkflow(clean),
+        validators={},
+        parameters=PolicyParameters(epss_threshold=0.1),
+        policy_version="1",
+        analyzer_version="1",
+    )
+    assert result.decision.status is recommendation
+    assert result.guardrail_status is GateStatus.PASS
+    assert result.recommendation is not None
+    assert result.recommendation.rationale == "Risk warrants review."
+
+
+@pytest.mark.parametrize("problem", ["missing", "kev", "invalid_candidate"])
+def test_coordinator_cannot_override_safety_guardrails(problem: str) -> None:
+    """Prevent optimistic recommendations from bypassing evidence or candidate checks."""
+    data = evidence(kev=problem == "kev")
+    data.recommendation = GateRecommendation(status=GateStatus.PASS, rationale="Looks safe.")
+    if problem == "missing":
+        data.source_errors["OSV"] = "One lookup failed."
+    if problem == "invalid_candidate":
+        data.recommendation.candidates = [
+            SuggestedCandidate(
+                dependency=DEPENDENCY, advisory_id=ADVISORY.advisory_id, target_version="2"
+            )
+        ]
+    result = run(data)
+    assert result.status is (GateStatus.WARN if problem == "missing" else GateStatus.BLOCK)
+    assert "RECOMMENDATION_OVERRIDDEN" in {reason.code for reason in result.reasons}
+
+
+def test_suggested_candidate_conflicting_with_caller_is_rejected() -> None:
+    """Reject ambiguous versions rather than silently discarding either proposal."""
+    data = evidence()
+    data.recommendation = GateRecommendation(
+        status=GateStatus.PASS,
+        rationale="Proposed fix",
+        candidates=[
+            SuggestedCandidate(
+                dependency=DEPENDENCY, advisory_id=ADVISORY.advisory_id, target_version="3"
+            )
+        ],
+    )
+    proposed = ProposedCandidate(
+        dependency=DEPENDENCY, advisory_id=ADVISORY.advisory_id, target_version="2"
+    )
+    with pytest.raises(CIEvaluationError, match="conflicts"):
+        run(data, proposed=(proposed,))
+
+
+def test_adapter_preserves_coordinator_recommendation() -> None:
+    """Carry the coordinator's recommendation into the neutral CI contract."""
+    recommendation = GateRecommendation(status=GateStatus.BLOCK, rationale="Investigate further.")
+    investigation = InvestigationResult(
+        mode="ci",
+        explanation=Explanation(explanation="Investigate further."),
+        evidence=[],
+        recommendation=recommendation,
+    )
+    converted = CrewAICIEvidenceWorkflow._convert(COMMIT, investigation)
+    assert converted.recommendation == recommendation
+    result = run(converted)
+    assert result.status is GateStatus.BLOCK
+    assert not result.evidence_complete
 
 
 def test_adapter_aggregates_multiple_cves_and_retains_partial_failures() -> None:

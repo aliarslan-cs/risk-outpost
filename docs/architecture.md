@@ -8,7 +8,7 @@ This architecture elaborates the [project proposal](./project-proposal.md) and [
 
 ### Cohort MVP: CrewAI-led workflow
 
-CrewAI agents lead evidence gathering and investigation by invoking bounded tools and MCP integrations. They inspect dependencies, request intelligence, investigate reachability, and explain findings. Existing Python inventory and OSV components are reusable tools, not replacements for the agents. Python retains deterministic version validation and final gate policy.
+Specialized CrewAI agents gather evidence and investigate dependencies, intelligence, and reachability. A coordinator reconciles their analyses, recommends a gate outcome, and may suggest candidate versions. Existing Python inventory and intelligence components remain reusable tools. Python validates candidate versions and enforces a deterministic minimum gate outcome.
 
 ### Later: Python-led workflow
 
@@ -17,7 +17,7 @@ Move orchestration and evidence collection into Python, calling the same intelli
 ## 2. Design principles
 
 - **Evidence before recommendations:** retain the source, retrieval time, and relevant version/range for every finding.
-- **Deterministic enforcement:** version validation and PASS/WARN/BLOCK outcomes are ordinary, tested Python policy code.
+- **Deterministic enforcement:** version validation and minimum PASS/WARN/BLOCK guardrails are tested Python policy code; an agent can recommend a stricter outcome.
 - **Least privilege:** CI analysis is read-only; PR creation and policy overrides require explicit human approval.
 - **Safe execution:** candidate changes are tested in disposable, resource-limited environments without production secrets.
 - **Bounded analysis:** reachability results state their scope and confidence; lack of a discovered call site is not proof of safety.
@@ -97,11 +97,11 @@ for the trust boundary and limitations.
 
 ### Agent orchestration
 
-CrewAI agents coordinate tool calls for intelligence and reachability in both CI and triage, explain findings, and may propose candidate versions or investigation steps. The investigation workflow tracks required tool calls independently of agent explanations and reports omitted, failed and inconclusive evidence; the calling use case is responsible for additional requirements and deterministic policy. Tool evidence and agent outputs are structured and schema-validated; policy uses validated evidence rather than unsupported agent assertions. Agents cannot set the final gate status, override version checks, access secrets, execute arbitrary commands, or create/merge pull requests. Tool credentials are handled outside prompts; inputs and outputs are bounded and treated as untrusted data. A trusted production launcher and full use-case integration remain separate work.
+Dependency, reachability, and intelligence investigators use scoped tools in sequential tasks; a coordinator receives their reports and recommends a gate outcome with rationale and optional candidate suggestions. Required tool calls are tracked independently of agent reports, and omitted, failed, or inconclusive evidence remains incomplete. The CI use case validates candidate suggestions and applies deterministic policy as a severity floor: the coordinator may raise, but cannot lower, that outcome. Both outcomes and the rationale remain visible. Agents cannot override version checks or guardrails, execute arbitrary commands, or create/merge pull requests. Tool credentials stay outside prompts; inputs and outputs are bounded and treated as untrusted data. A trusted production launcher and CLI remain separate work.
 
 ### Deterministic policy and version validation
 
-Pure Python policy code evaluates normalized evidence and produces a machine-readable decision with reasons. Before a candidate version is recommended or applied, a registry adapter verifies that it exists; ecosystem-specific version comparison verifies that it is newer than the installed version and satisfies the advisory's fixed range. Unavailable registry/advisory evidence is reported as an error or unknown, not interpreted as validation success.
+Pure Python policy code evaluates normalized evidence and produces a machine-readable safety floor with reasons. Agent-suggested candidates are untrusted: a registry adapter verifies that each exists, and ecosystem-specific version comparison checks that it is newer than the installed version and satisfies the advisory's fixed range. Unavailable registry/advisory evidence is reported as an error or unknown, not interpreted as validation success.
 
 ### Review console and audit
 
@@ -115,7 +115,7 @@ Streamlit presents prioritized findings, evidence provenance, reachability scope
 2. RiskOutpost validates the request and identifies direct and transitive dependencies from supported lockfiles.
 3. CrewAI invokes intelligence, repository, and static-analysis tools to gather advisory, CVSS, EPSS, KEV, and scoped reachability evidence for the target commit. Missing, failed, or inconclusive calls are reported as incomplete or unknown.
 4. The deterministic version gate validates any proposed target against the registry and advisory fixed range.
-5. The policy engine emits `PASS`, `WARN`, or `BLOCK`, with per-finding reasons and an evidence-completeness indicator. CI translates the result to the configured check conclusion and retains the detailed report as an artifact.
+5. The coordinator recommends `PASS`, `WARN`, or `BLOCK`; the policy engine enforces its deterministic safety floor. The result includes both outcomes, reasons, and evidence completeness. The future CI integration will translate the result to a check conclusion and retain the detailed report.
 6. CI mode does not create branches, push commits, or open PRs.
 
 Suggested policy behavior:
@@ -165,7 +165,7 @@ Keep raw upstream payloads only as needed for audit/debugging, with retention li
 
 Record a correlation ID per run and structured events for evidence retrieval, analyzer completion, policy evaluation, test execution, and human decisions. Track API latency/error rate, cache age, analysis duration, gate outcomes, unknown reachability rate, and remediation test outcomes. Logs and traces must avoid credentials and unnecessary source content.
 
-Each policy decision should be reproducible from the recorded commit, normalized evidence snapshot, analyzer version, and policy version; agent investigation itself may not be reproducible. When an agent or provider is unavailable, return a visible incomplete-evidence result and apply the configured degraded-mode policy. Never silently omit a required or failed source from a result presented as complete.
+The deterministic guardrail decision should be reproducible from the recorded commit, normalized evidence snapshot, analyzer version, and policy version. Agent investigation and stricter recommendations may not be reproducible; retain the recommendation and rationale with the result. Agent execution failures are explicit errors, while omitted or failed required tool calls produce incomplete evidence under the configured policy. Never silently omit a required or failed source from a result presented as complete.
 
 ## 8. Suggested source layout
 

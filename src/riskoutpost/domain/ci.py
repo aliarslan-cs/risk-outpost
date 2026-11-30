@@ -12,6 +12,7 @@ from riskoutpost.domain.models import (
     DomainModel,
     EpssEvidence,
     GateDecision,
+    GateStatus,
     KevEvidence,
     ReachabilityEvidence,
 )
@@ -35,6 +36,22 @@ class FindingSignals(DomainModel):
     kev: KevEvidence | None = None
 
 
+class SuggestedCandidate(DomainModel):
+    """Describe an untrusted version suggestion for one advisory."""
+
+    dependency: DependencyRecord
+    advisory_id: str = Field(min_length=1, max_length=256)
+    target_version: str = Field(min_length=1, max_length=256)
+
+
+class GateRecommendation(DomainModel):
+    """Capture a workflow's proposed gate outcome and its reasoning."""
+
+    status: GateStatus
+    rationale: str = Field(min_length=1, max_length=16000)
+    candidates: list[SuggestedCandidate] = Field(default_factory=list, max_length=128)
+
+
 class CIEvidence(DomainModel):
     """Evidence returned by a trusted workflow, independent of an agent's claims."""
 
@@ -44,6 +61,7 @@ class CIEvidence(DomainModel):
     signals: list[FindingSignals] = Field(default_factory=list)
     source_errors: dict[str, str] = Field(default_factory=dict)
     source_observed_at: dict[str, datetime] = Field(default_factory=dict)
+    recommendation: GateRecommendation | None = None
 
     @field_validator("source_observed_at")
     @classmethod
@@ -76,3 +94,5 @@ class CIDecision(DomainModel):
 
     schema_version: Literal["1.0"] = "1.0"
     decision: GateDecision
+    recommendation: GateRecommendation | None = None
+    guardrail_status: GateStatus | None = None

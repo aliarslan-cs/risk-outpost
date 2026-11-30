@@ -7,10 +7,13 @@ from uuid import uuid4
 from riskoutpost.domain.ci import CIDecision, CIEvidence, CIEvidenceWorkflow, ProposedCandidate
 from riskoutpost.domain.models import (
     CandidateFix,
+    DecisionReason,
     DependencyRecord,
     EvidenceSourceState,
     EvidenceSourceStatus,
     Finding,
+    GateDecision,
+    GateStatus,
     ReachabilityEvidence,
     ReachabilityState,
     RunMetadata,
@@ -25,6 +28,7 @@ class CIEvaluationError(RuntimeError):
 
 
 def _identity(dependency: DependencyRecord) -> tuple[str, str, str]:
+    """Identify a dependency consistently across evidence records."""
     return dependency.ecosystem, dependency.name, dependency.version
 
 
@@ -39,7 +43,7 @@ def evaluate_ci(
     analyzer_version: str,
     proposed: Sequence[ProposedCandidate] = (),
 ) -> CIDecision:
-    """Collect and evaluate evidence without granting agents policy authority."""
+    """Evaluate a workflow recommendation against deterministic safety guardrails."""
     started_at = datetime.now(UTC)
     run = RunMetadata(
         run_id=uuid4(),
@@ -67,6 +71,26 @@ def evaluate_ci(
     candidates = {(*_identity(item.dependency), item.advisory_id): item for item in proposed}
     if len(candidates) != len(proposed):
         raise CIEvaluationError("Duplicate proposed candidates")
+    if evidence.recommendation is not None:
+        suggestions: set[tuple[str, str, str, str]] = set()
+        for item in evidence.recommendation.candidates:
+            suggestion_key = (*_identity(item.dependency), item.advisory_id)
+            if suggestion_key in suggestions:
+                raise CIEvaluationError("Duplicate suggested candidates")
+            suggestions.add(suggestion_key)
+            existing = candidates.get(suggestion_key)
+            if existing is not None and (
+                existing.dependency != item.dependency
+                or existing.target_version != item.target_version
+            ):
+                raise CIEvaluationError("Suggested candidate conflicts with caller proposal")
+            if existing is None:
+                candidates[suggestion_key] = ProposedCandidate(
+                    dependency=item.dependency,
+                    advisory_id=item.advisory_id,
+                    target_version=item.target_version,
+                    relies_on_candidate=True,
+                )
     errors = dict(evidence.source_errors)
     if evidence.dependencies is None:
         errors["inventory"] = "Dependency inventory was omitted or failed."
@@ -184,6 +208,29 @@ def evaluate_ci(
         )
         for name in sorted(required_sources)
     ]
+    guardrail = evaluate_gate(run, policy_findings, parameters, evidence_complete=not errors)
+    recommendation = evidence.recommendation
+    if recommendation is None:
+        return CIDecision(decision=guardrail)
+    severity = {GateStatus.PASS: 0, GateStatus.WARN: 1, GateStatus.BLOCK: 2}
+    decision = guardrail
+    if recommendation.status != guardrail.status:
+        raised = severity[recommendation.status] > severity[guardrail.status]
+        reason = DecisionReason(
+            code="AGENT_RECOMMENDATION" if raised else "RECOMMENDATION_OVERRIDDEN",
+            message=(
+                "The coordinator recommended a stricter decision."
+                if raised
+                else "The coordinator's recommendation was overridden by safety guardrails."
+            ),
+        )
+        decision = GateDecision.model_validate(
+            {
+                **guardrail.model_dump(),
+                "status": recommendation.status if raised else guardrail.status,
+                "reasons": [*guardrail.reasons, reason],
+            }
+        )
     return CIDecision(
-        decision=evaluate_gate(run, policy_findings, parameters, evidence_complete=not errors)
+        decision=decision, recommendation=recommendation, guardrail_status=guardrail.status
     )
