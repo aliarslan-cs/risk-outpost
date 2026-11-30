@@ -247,7 +247,8 @@ errors propagate unchanged, are not cached, and never return expired evidence.
 CISA catalog release freshness is also checked on cache hits. Cache contents do
 not persist across processes. The intelligence MCP server reuses one cache per
 process. CI reports lookup status and cache metadata independently of agent
-explanations and rechecks age at evaluation. Entries at or beyond their TTL are
+explanations, requires a matching record for each package and CVE lookup, and
+rechecks age at evaluation. Entries at or beyond their TTL are
 incomplete; when caching is disabled, freshly fetched evidence has a one-hour
 maximum age within the run. KEV catalog release age is also rechecked at
 evaluation, independently of cache age.

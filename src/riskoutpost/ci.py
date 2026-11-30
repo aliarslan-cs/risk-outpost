@@ -4,7 +4,14 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from riskoutpost.domain.ci import CIDecision, CIEvidence, CIEvidenceWorkflow, ProposedCandidate
+from riskoutpost.domain.ci import (
+    CIDecision,
+    CIEvidence,
+    CIEvidenceWorkflow,
+    ProposedCandidate,
+    advisory_cves,
+    source_lookup_key,
+)
 from riskoutpost.domain.models import (
     CandidateFix,
     DecisionReason,
@@ -104,9 +111,13 @@ def evaluate_ci(
     used_candidates: set[tuple[str, str, str, str]] = set()
     used_signals: set[tuple[str, str, str, str]] = set()
     required_sources = {"inventory"}
+    required_lookups: dict[str, set[str]] = {name: set() for name in ("OSV", "NVD", "EPSS", "KEV")}
     if dependencies:
         required_sources.add("OSV")
     for dependency in dependencies:
+        required_lookups["OSV"].add(
+            source_lookup_key("query_osv", {"dependency": dependency.model_dump(mode="json")})
+        )
         key = _identity(dependency)
         lookup = lookups.get(key)
         if lookup is None or lookup.advisories is None:
@@ -116,6 +127,17 @@ def evaluate_ci(
             raise CIEvaluationError("Duplicate advisories for a dependency")
         for advisory in lookup.advisories:
             required_sources.update({"reachability", "NVD", "EPSS", "KEV"})
+            cves = advisory_cves(advisory)
+            if not cves:
+                for name in ("NVD", "EPSS", "KEV"):
+                    errors[name] = "An advisory has no CVE identifier."
+            for cve in cves:
+                for name, tool in (
+                    ("NVD", "get_nvd_cvss"),
+                    ("EPSS", "get_epss_score"),
+                    ("KEV", "get_kev_status"),
+                ):
+                    required_lookups[name].add(source_lookup_key(tool, {"cve_id": cve}))
             finding_key = (*key, advisory.advisory_id)
             signal = signals.get(finding_key)
             if signal is not None:
@@ -206,6 +228,16 @@ def evaluate_ci(
         if len({item.lookup for item in lookups_for_source}) != len(lookups_for_source):
             raise CIEvaluationError(f"Duplicate {name} lookup status")
         evaluated_lookups[name] = []
+        missing = required_lookups[name] - {item.lookup for item in lookups_for_source}
+        for missing_key in sorted(missing):
+            errors[name] = "Required per-lookup cache evidence is missing."
+            evaluated_lookups[name].append(
+                EvidenceLookupStatus(
+                    lookup=missing_key,
+                    state=EvidenceSourceState.UNAVAILABLE,
+                    error="Required per-lookup cache evidence is missing.",
+                )
+            )
         for lookup_status in lookups_for_source:
             evaluated = lookup_status
             if (

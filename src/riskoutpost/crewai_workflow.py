@@ -17,7 +17,7 @@ from pydantic import Field, PrivateAttr, ValidationError
 from riskoutpost.analysis.inventory import inventory_dependencies
 from riskoutpost.analysis.python_call_graph import _AnalysisError, _safe_path
 from riskoutpost.crewai_tools import MCPToolError, ScopedMCPTools, _CrewAITool
-from riskoutpost.domain.ci import GateRecommendation
+from riskoutpost.domain.ci import GateRecommendation, advisory_cves, source_lookup_key
 from riskoutpost.domain.models import CacheMetadata, DependencyRecord, DomainModel
 from riskoutpost.intelligence.mcp_server import OSVResult
 from riskoutpost.repository.mcp_server import EmptyInput
@@ -27,7 +27,6 @@ _MAX_REQUIREMENTS = 256
 _MAX_OBSERVATIONS = 1000
 _MAX_LEDGER_BYTES = 8 * 1024 * 1024
 _MAX_MANIFEST_BYTES = 2 * 1024 * 1024
-_CVE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}\Z")
 
 
 class WorkflowError(RuntimeError):
@@ -93,7 +92,8 @@ def create_gemini_llm(settings: Settings) -> BaseLLM:
 
 
 def _key(request: RequiredToolCall) -> str:
-    return json.dumps(request.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    """Canonicalize a tool request for independent evidence tracking."""
+    return source_lookup_key(request.name, request.arguments)
 
 
 class _Ledger:
@@ -398,14 +398,10 @@ def investigate(
                     tool_map,
                 )
             )
-            cves = {
-                identifier
-                for identifier in (advisory.advisory_id, *advisory.aliases)
-                if _CVE.fullmatch(identifier)
-            }
+            cves = advisory_cves(advisory)
             if not cves:
                 limitations.append(f"{advisory.advisory_id}: no CVE identifier for intelligence")
-            for cve in sorted(cves):
+            for cve in cves:
                 for name in ("get_nvd_cvss", "get_epss_score", "get_kev_status"):
                     requirements.append(_normalized_request(name, {"cve_id": cve}, tool_map))
             if len(requirements) > _MAX_REQUIREMENTS:

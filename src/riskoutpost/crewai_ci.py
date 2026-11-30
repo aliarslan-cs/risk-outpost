@@ -1,7 +1,6 @@
 """Adapt tracked CrewAI investigations to the ecosystem-neutral CI evidence port."""
 
 import json
-import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -11,7 +10,13 @@ from pydantic import Field
 
 from riskoutpost.crewai_tools import ScopedMCPTools
 from riskoutpost.crewai_workflow import InvestigationResult, ToolEvidence, investigate
-from riskoutpost.domain.ci import AdvisoryLookup, CIEvidence, FindingSignals
+from riskoutpost.domain.ci import (
+    AdvisoryLookup,
+    CIEvidence,
+    FindingSignals,
+    advisory_cves,
+    source_lookup_key,
+)
 from riskoutpost.domain.models import (
     CvssEvidence,
     DependencyRecord,
@@ -26,8 +31,6 @@ from riskoutpost.intelligence.epss import EPSSResult
 from riskoutpost.intelligence.kev import KEVResult
 from riskoutpost.intelligence.mcp_server import OSVResult
 from riskoutpost.intelligence.nvd import NVDResult
-
-_CVE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}\Z")
 
 
 class _Inventory(DomainModel):
@@ -124,11 +127,7 @@ class CrewAICIEvidenceWorkflow:
                     errors[source] = "One or more required lookups or cache metadata are missing."
                 source_lookups.setdefault(source, []).append(
                     EvidenceLookupStatus(
-                        lookup=json.dumps(
-                            item.request.model_dump(mode="json"),
-                            sort_keys=True,
-                            separators=(",", ":"),
-                        ),
+                        lookup=source_lookup_key(item.request.name, item.request.arguments),
                         state=(
                             EvidenceSourceState.AVAILABLE
                             if complete
@@ -170,13 +169,7 @@ class CrewAICIEvidenceWorkflow:
                     allow_inconclusive=True,
                 )
                 reachability = ReachabilityEvidence.model_validate(reach) if reach else None
-                cves = sorted(
-                    {
-                        identifier
-                        for identifier in (advisory.advisory_id, *advisory.aliases)
-                        if _CVE.fullmatch(identifier)
-                    }
-                )
+                cves = advisory_cves(advisory)
                 cvss: list[CvssEvidence] = []
                 epss: list[EpssEvidence] = []
                 kev: list[KevEvidence] = []

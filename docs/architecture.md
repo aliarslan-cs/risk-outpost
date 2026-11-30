@@ -74,9 +74,10 @@ Normalize tool results into validated evidence records with upstream identifiers
 The independent `IntelligenceCache` offers bounded in-memory caching for the four
 provider tools, including retrieval time and cache age. The intelligence MCP
 server retains one cache per process and attaches metadata to each result.
-Errors do not serve expired data. CI tracks every required lookup independently
-of agent output, rechecks cache age and KEV catalog freshness at evaluation,
-and aggregates failures and omissions into incomplete provider status.
+Errors do not serve expired data. CI derives required lookups from the inventory
+and advisory CVEs, matches canonical provider request keys to recorded evidence,
+rechecks cache age and KEV catalog freshness at evaluation, and aggregates
+failures and omissions into incomplete provider status.
 
 ### Repository and reachability analysis
 

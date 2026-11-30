@@ -20,6 +20,7 @@ from riskoutpost.domain.ci import (
     GateRecommendation,
     ProposedCandidate,
     SuggestedCandidate,
+    source_lookup_key,
 )
 from riskoutpost.domain.models import (
     AdvisoryEvidence,
@@ -57,10 +58,16 @@ TIMES = dict.fromkeys(("inventory", "OSV", "reachability", "NVD", "EPSS", "KEV")
 def cache_lookups() -> dict[str, list[EvidenceLookupStatus]]:
     """Provide fresh, independently recorded provider lookup metadata."""
     observed = datetime.now(UTC) - timedelta(seconds=1)
+    requests = {
+        "OSV": ("query_osv", {"dependency": DEPENDENCY.model_dump(mode="json")}),
+        "NVD": ("get_nvd_cvss", {"cve_id": ADVISORY.advisory_id}),
+        "EPSS": ("get_epss_score", {"cve_id": ADVISORY.advisory_id}),
+        "KEV": ("get_kev_status", {"cve_id": ADVISORY.advisory_id}),
+    }
     return {
         name: [
             EvidenceLookupStatus(
-                lookup=f"{name}-fixture",
+                lookup=source_lookup_key(tool, args),
                 state=EvidenceSourceState.AVAILABLE,
                 observed_at=observed,
                 cache=CacheMetadata(
@@ -72,7 +79,7 @@ def cache_lookups() -> dict[str, list[EvidenceLookupStatus]]:
                 ),
             )
         ]
-        for name in ("OSV", "NVD", "EPSS", "KEV")
+        for name, (tool, args) in requests.items()
     }
 
 
@@ -220,6 +227,51 @@ def test_multiple_lookups_preserve_failures_and_prevent_complete_evidence() -> N
     assert source.state is EvidenceSourceState.UNAVAILABLE
     assert len(source.lookups) == 2
     assert "OSVError" in (source.lookups[1].error or "")
+
+
+def test_missing_package_lookup_metadata_cannot_be_masked_by_another_package() -> None:
+    """Require metadata for every inventoried package, even when both outputs exist."""
+    second = DEPENDENCY.model_copy(update={"name": "another"})
+    data = CIEvidence(
+        commit_sha=COMMIT,
+        dependencies=[DEPENDENCY, second],
+        advisory_lookups=[
+            AdvisoryLookup(dependency=DEPENDENCY, advisories=[]),
+            AdvisoryLookup(dependency=second, advisories=[]),
+        ],
+        source_observed_at=TIMES,
+        source_lookups={"OSV": cache_lookups()["OSV"]},
+    )
+    result = run(data)
+    source = next(item for item in result.run.evidence_sources if item.provider == "OSV")
+    missing_key = source_lookup_key("query_osv", {"dependency": second.model_dump(mode="json")})
+    assert result.status is GateStatus.WARN and not result.evidence_complete
+    assert any(item.lookup == missing_key and item.error for item in source.lookups)
+
+
+@pytest.mark.parametrize("provider", ["NVD", "EPSS", "KEV"])
+def test_missing_cve_lookup_metadata_cannot_be_masked_by_another_cve(provider: str) -> None:
+    """Require each provider's metadata for every CVE, including aliases."""
+    data = evidence(ReachabilityState.NOT_FOUND_IN_SCOPE)
+    advisory = ADVISORY.model_copy(update={"aliases": ["CVE-2025-5678"]})
+    data.advisory_lookups[0].advisories = [advisory]
+    result = run(data)
+    source = next(item for item in result.run.evidence_sources if item.provider == provider)
+    assert result.status is GateStatus.WARN and not result.evidence_complete
+    assert source.state is EvidenceSourceState.UNAVAILABLE
+    assert any("CVE-2025-5678" in item.lookup and item.error for item in source.lookups)
+
+
+def test_advisory_without_cve_cannot_have_complete_intelligence() -> None:
+    """Do not accept unrelated intelligence for an advisory without a CVE."""
+    data = evidence(ReachabilityState.NOT_FOUND_IN_SCOPE)
+    data.advisory_lookups[0].advisories = [ADVISORY.model_copy(update={"advisory_id": "GHSA-123"})]
+    data.signals[0].advisory_id = "GHSA-123"
+    result = run(data)
+    assert result.status is GateStatus.WARN and not result.evidence_complete
+    assert {
+        source.provider for source in result.run.evidence_sources if source.error
+    } >= {"NVD", "EPSS", "KEV"}
 
 
 @pytest.mark.parametrize("status", ["failed", "omitted"])

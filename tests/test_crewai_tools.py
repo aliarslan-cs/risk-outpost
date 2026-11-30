@@ -401,9 +401,9 @@ def test_cache_status_and_refresh_failure_reach_ci(
     calls = [0]
 
     def fetch(dependency: DependencyRecord) -> list:
-        """Return clean evidence once, then fail refresh after expiry."""
+        """Return clean evidence except when the first package refresh fails."""
         calls[0] += 1
-        if calls[0] > 1:
+        if calls[0] > 1 and dependency.name == "example":
             raise osv.OSVError("fixture refresh failure")
         return []
 
@@ -436,12 +436,16 @@ def test_cache_status_and_refresh_failure_reach_ci(
                 observed_at=datetime.now(UTC),
             )
 
-            def decision():
+            def decision(extra_requests: tuple[RequiredToolCall, ...] = ()):
                 """Convert independently recorded requirements into a CI decision."""
                 investigation = InvestigationResult(
                     mode="ci",
                     explanation=Explanation(explanation="fixture"),
-                    evidence=[inventory, ledger.get(request)],
+                    evidence=[
+                        inventory,
+                        ledger.get(request),
+                        *(ledger.get(r) for r in extra_requests),
+                    ],
                 )
                 evidence = CrewAICIEvidenceWorkflow._convert(COMMIT, investigation)
 
@@ -473,6 +477,24 @@ def test_cache_status_and_refresh_failure_reach_ci(
             source = next(item for item in failed.run.evidence_sources if item.provider == "OSV")
             assert not failed.evidence_complete and failed.status is GateStatus.WARN
             assert source.state is EvidenceSourceState.UNAVAILABLE
+            assert "OSVError" in (source.lookups[0].error or "")
+
+            second = dependency.model_copy(update={"name": "another"})
+            second_args = {"dependency": second.model_dump(mode="json")}
+            second_request = RequiredToolCall(name="query_osv", arguments=second_args)
+            recorded.run(**second_args)
+            inventory = inventory.model_copy(
+                update={
+                    "output": {"dependencies": [args["dependency"], second_args["dependency"]]}
+                }
+            )
+            partial = decision((second_request,))
+            source = next(item for item in partial.run.evidence_sources if item.provider == "OSV")
+            assert partial.status is GateStatus.WARN and not partial.evidence_complete
+            assert [item.state for item in source.lookups] == [
+                EvidenceSourceState.UNAVAILABLE,
+                EvidenceSourceState.AVAILABLE,
+            ]
             assert "OSVError" in (source.lookups[0].error or "")
         finally:
             manager.__exit__(None, None, None)

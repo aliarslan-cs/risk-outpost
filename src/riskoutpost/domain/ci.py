@@ -1,7 +1,9 @@
 """Ecosystem-neutral inputs for deterministic CI evaluation."""
 
+import json
+import re
 from datetime import datetime
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 from pydantic import Field, field_validator
 
@@ -17,6 +19,26 @@ from riskoutpost.domain.models import (
     KevEvidence,
     ReachabilityEvidence,
 )
+
+_CVE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}\Z")
+
+
+def source_lookup_key(name: str, arguments: dict[str, Any]) -> str:
+    """Canonicalize a provider request for per-lookup evidence reporting."""
+    return json.dumps(
+        {"name": name, "arguments": arguments}, sort_keys=True, separators=(",", ":")
+    )
+
+
+def advisory_cves(advisory: AdvisoryEvidence) -> list[str]:
+    """Return all distinct CVE identifiers associated with an advisory."""
+    return sorted(
+        {
+            identifier
+            for identifier in (advisory.advisory_id, *advisory.aliases)
+            if _CVE.fullmatch(identifier)
+        }
+    )
 
 
 class AdvisoryLookup(DomainModel):
@@ -54,7 +76,10 @@ class GateRecommendation(DomainModel):
 
 
 class CIEvidence(DomainModel):
-    """Evidence returned by a trusted workflow, independent of an agent's claims."""
+    """Evidence returned by a trusted workflow, independent of an agent's claims.
+
+    Provider lookup IDs use source_lookup_key with the corresponding tool request.
+    """
 
     commit_sha: str = Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
     dependencies: list[DependencyRecord] | None
