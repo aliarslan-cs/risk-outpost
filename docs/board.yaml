@@ -183,25 +183,31 @@ tasks:
       - "Approved by user and marked Done."
 
   - id: ARCH-04-02
-    state: Refinement
+    state: Todo
     title: Add the CI command-line interface
     description: Add a check command that accepts a repository path, commit context, policy configuration, and optional developer-proposed package versions, then emits human-readable and JSON results. Add an --ecosystem option to select one supported ecosystem per invocation, defaulting to PyPI, and reject unsupported values explicitly. Map BLOCK and execution errors to documented non-zero exits while keeping PASS and WARN distinguishable in output; test ecosystem selection, exit codes, and output schema.
     llm-comments: []
 
   - id: ARCH-04-03
-    state: Refinement
+    state: Todo
     title: Integrate RiskOutpost with GitHub Actions
     description: Add a reusable GitHub Actions workflow or action that runs the CI command on pull requests, uses read-only permissions, supports forked PRs without exposing secrets, and uploads the structured report as an artifact. Document setup and test the workflow configuration.
     llm-comments: []
 
+  - id: ARCH-04-08
+    state: Todo
+    title: Support expiring CI risk acceptance with .riskignore
+    description: Add repository-level .riskignore support for explicitly accepting individual findings that require human input or would otherwise block CI. Require each entry to identify the risk, give a reason, and include a valid expiry; reject missing, malformed, or expired expiries without suppressing the finding. Apply exceptions narrowly, preserve evidence and report accepted risks and their expiry in CI results, and leave unrelated findings and execution errors unaffected. Document the format, expiry semantics, and required human review protections for changes to .riskignore. Test valid, missing, invalid, and expired expiries, matching and nonmatching findings, and CI outcomes.
+    llm-comments: []
+
   - id: ARCH-04-04
-    state: Refinement
+    state: Todo
     title: Verify CI gate behavior end to end
     description: Add integration tests for PASS, WARN, BLOCK, invalid proposed fixes, and unavailable intelligence using deterministic fixtures. Verify the CI exit status and report agree, and that CI mode never writes to the repository or opens a PR.
     llm-comments: []
 
   - id: ARCH-04-05
-    state: Refinement
+    state: Todo
     title: Implement asynchronous vulnerability triage
     description: Add a scheduled/manual CrewAI-led triage use case that scans selected repositories, reuses CI tools and policy components, and ranks findings using exploitation signals and reachability. Persist or export a structured run result and test ordering and partial-provider failures.
     llm-comments: []
@@ -230,60 +236,60 @@ tasks:
 
   - id: ARCH-04-06
     state: Refinement
-    title: Generate verified remediation proposals
+    title: "[Remediation and testing] Generate verified remediation proposals"
     description: For triage findings with an available fix, generate a structured proposal containing the validated target version, affected manifests, rationale, and evidence references. Do not propose versions that fail the registry/advisory gate; test unsupported and ambiguous recommendations.
     llm-comments: []
 
   - id: ARCH-06-01
     state: Refinement
-    title: Build an isolated remediation test runner
+    title: "[Remediation and testing] Build an isolated remediation test runner"
     description: Run candidate dependency changes in a disposable Docker environment with resource and time limits, no host credentials or Docker socket, and no network access after dependency provisioning where feasible. Test cleanup on success, failure, and timeout and ensure test code cannot access application secrets.
     llm-comments: []
 
   - id: ARCH-04-07
     state: Refinement
-    title: Verify candidate changes and regression tests
+    title: "[Remediation and testing] Verify candidate changes and regression tests"
     description: Apply only a validated proposal in the isolated runner, execute configured repository tests, and capture the resulting diff, test status, and bounded logs. Reject failed or incomplete runs and test successful changes, test failures, timeouts, and cleanup.
     llm-comments: []
 
   - id: ARCH-03-11
     state: Refinement
-    title: Build the Streamlit triage console
+    title: "[Human review and PRs] Build the Streamlit triage console"
     description: Display ranked findings, advisory and exploitation evidence, reachability call sites and scope, proposed versions, diffs, and test logs from stored run results. Clearly label unknown or stale evidence and test the view against representative result fixtures.
     llm-comments: []
 
   - id: ARCH-06-02
     state: Refinement
-    title: Add authenticated human approvals and overrides
+    title: "[Human review and PRs] Add authenticated human approvals and overrides"
     description: Require an authenticated authorized engineer to approve PR creation or record a policy override with a reason. Bind each action to the repository, base commit, and exact proposal; reject stale or replayed approvals and cover authorization and audit behavior with tests.
     llm-comments: []
 
   - id: ARCH-06-03
     state: Refinement
-    title: Create approved remediation pull requests
+    title: "[Human review and PRs] Create approved remediation pull requests"
     description: Add a narrowly scoped GitHub integration that creates a branch and PR only after a valid human approval and successful candidate tests. Record the created PR, never auto-merge, and test denied, stale, and successful approvals without exposing write credentials to CI or agents.
     llm-comments: []
 
   - id: ARCH-07-01
     state: Refinement
-    title: Persist decision and approval audit records
+    title: "[Operations and security] Persist decision and approval audit records"
     description: Implement durable audit storage for run inputs, evidence references, policy and analyzer versions, decisions, test outcomes, approvals, overrides, and PR URLs. Use access controls and retention limits; test that a stored run can be reconstructed without persisting secrets.
     llm-comments: []
 
   - id: ARCH-07-02
     state: Refinement
-    title: Add operational telemetry and redaction
+    title: "[Operations and security] Add operational telemetry and redaction"
     description: Instrument provider calls, analysis, policy evaluation, tests, and human actions with correlation IDs and OpenTelemetry metrics/traces. Redact credentials and unnecessary source content; make Langfuse optional and test telemetry emission and redaction.
     llm-comments: []
 
   - id: ARCH-06-04
     state: Refinement
-    title: Harden service and integration boundaries
+    title: "[Operations and security] Harden service and integration boundaries"
     description: Add caller authentication and repository authorization for service entry points, plus payload limits, rate limits, bounded retries, response-size limits, and outbound restrictions for external integrations. Verify unauthorized and oversized requests fail explicitly without leaking secrets.
     llm-comments: []
 
   - id: ARCH-09-01
     state: Refinement
-    title: Add end-to-end acceptance coverage and operator docs
+    title: "[Acceptance and documentation] Add end-to-end acceptance coverage and operator docs"
     description: Exercise the documented CI and asynchronous flows with representative fixtures, including incomplete intelligence, unreachable and reachable findings, verified fixes, failed tests, approval, and PR creation. Document setup, supported inputs, policy configuration, permissions, known reachability limits, and recovery from provider failures; run the documented checks.
     llm-comments: []
