@@ -9,30 +9,16 @@ policy for CI and asynchronous triage.
 The project is under active development. See [the proposal](docs/project-proposal.md)
 and [the architecture](docs/architecture.md) for intended behavior and scope.
 
-## Development setup
+## Development
 
-Requires Python 3.12 or 3.13.
-
-```powershell
-python -m venv .venv
-.venv\Scripts\Activate.ps1
-python -m pip install -e ".[dev]"
-```
-
-For macOS or Linux, activate the environment with:
-
-```sh
-source .venv/bin/activate
-```
+Setup, running the CLI, and testing are documented in
+[tests/README.md](tests/README.md).
 
 ## Configuration
 
 Settings are validated from `RISKOUTPOST_`-prefixed environment variables and a
-`.env` file in the working directory. Create a local file from the template:
-
-```powershell
-Copy-Item example.env .env
-```
+`.env` file in the working directory. See [tests/README.md](tests/README.md#1-set-up-the-environment)
+for creating a local `.env` file.
 
 Process environment variables take precedence over values in `.env`, so CI and
 secret managers can inject credentials without writing them to disk. The `.env`
@@ -328,16 +314,3 @@ commit and requested paths to GitHub. Repository data and tool output are
 untrusted. Use a Git version supporting `GIT_NO_LAZY_FETCH` and isolate the
 checkout and Git metadata in a read-only environment. CrewAI connection and
 service-level authorization are future work.
-
-## Checks
-
-Run the test suite, static type checker, and lint checks from the repository root:
-
-```sh
-python -m pytest
-python -m mypy
-python -m ruff check .
-```
-
-Mypy checks the ecosystem-neutral adapter protocols and their typed assignments;
-the same check runs in CI.
