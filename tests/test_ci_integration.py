@@ -14,7 +14,6 @@ from riskoutpost import cli
 from riskoutpost.analysis.inventory import inventory_dependencies
 from riskoutpost.analysis.python_target import PythonTarget
 from riskoutpost.analysis.requirements_resolution import RequirementsResult
-from riskoutpost.domain.ci import CIDecision
 from riskoutpost.domain.models import (
     AdvisoryEvidence,
     CandidateFix,
@@ -91,6 +90,7 @@ def test_real_cli_pipeline_and_read_only_project(
     expected_status: str,
     expected_exit: int,
     reason: str | None,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Verify real policy outcomes, output schema, exit codes and unchanged project files."""
     project = tmp_path / "project"
@@ -131,13 +131,20 @@ def test_real_cli_pipeline_and_read_only_project(
     output = io.StringIO()
     exit_code = cli.check_command(cli.create_parser().parse_args(arguments), output)
 
-    decision = CIDecision.model_validate(json.loads(output.getvalue()))
+    report = json.loads(output.getvalue())
+    decision = report["decision"]
+    assert report["schema_version"] == "2.0"
     assert exit_code == expected_exit
-    assert decision.decision.status.value == expected_status
+    assert decision["status"] == expected_status
     if reason is not None:
-        assert reason in {item.code for item in decision.decision.reasons}
+        assert reason in {item["code"] for item in decision["reasons"]}
+    if scenario in {"warn", "invalid_candidate"}:
+        group = decision["findings"][0]
+        assert group["dependency"]["name"] == "example"
+        assert group["findings"][0]["advisory"]["advisory_id"] == "CVE-2025-1234"
     if scenario == "unavailable":
-        source = next(s for s in decision.decision.run.evidence_sources if s.provider == "OSV")
-        assert source.state.value == "unavailable"
+        assert not decision["evidence_complete"]
+        assert "offline fixture" in capsys.readouterr().err
+    assert "run" not in decision
     after = {path.relative_to(project): path.read_bytes() for path in project.rglob("*")}
     assert after == before

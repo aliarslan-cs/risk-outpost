@@ -18,6 +18,7 @@ from riskoutpost.cli import check_command, create_parser
 from riskoutpost.domain.models import (
     AdvisoryEvidence,
     CvssEvidence,
+    DependencyRecord,
     EpssEvidence,
     EvidenceProvenance,
     GateStatus,
@@ -62,9 +63,13 @@ class FakeCache:
         """Choose whether OSV fails and which advisories it returns."""
         self._osv_fails = osv_fails
         self._advisories = advisories or []
+        self.queried: list[DependencyRecord] = []
 
-    def query_advisories(self, dependency: object) -> CachedResult[list[AdvisoryEvidence]]:
+    def query_advisories(
+        self, dependency: DependencyRecord
+    ) -> CachedResult[list[AdvisoryEvidence]]:
         """Return the configured advisories, or raise a provider error when configured to fail."""
+        self.queried.append(dependency)
         if self._osv_fails:
             raise osv.OSVError("osv unavailable")
         return CachedResult(
@@ -172,9 +177,10 @@ def test_clean_project_passes_and_writes_nothing(project: Path, offline_cache: N
 
     result = json.loads(output)
     assert code == 0
-    assert result["schema_version"] == "1.0"
+    assert result["schema_version"] == "2.0"
     assert result["decision"]["status"] == GateStatus.PASS.value
-    assert result["decision"]["run"]["commit_sha"] is None
+    assert result["decision"]["findings"] == []
+    assert "run" not in result["decision"]
     assert sorted(path.name for path in project.iterdir()) == before
 
 
@@ -187,15 +193,46 @@ def test_human_output_contains_status_line(project: Path, offline_cache: None) -
 
 
 def test_provider_failure_downgrades_to_warn(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """An unavailable advisory source is incomplete evidence, so the gate warns."""
+    """Warn on unavailable evidence and log its details without adding run data."""
     monkeypatch.setattr(cli, "IntelligenceCache", lambda **_: FakeCache(osv_fails=True))
 
     code, output = run_check([str(project), "--json"])
 
     assert code == 0
-    assert json.loads(output)["decision"]["status"] == GateStatus.WARN.value
+    decision = json.loads(output)["decision"]
+    assert decision["status"] == GateStatus.WARN.value
+    assert not decision["evidence_complete"]
+    assert "run" not in decision
+    assert "osv unavailable" not in output
+    stderr = capsys.readouterr().err
+    assert "OSV unavailable" in stderr
+    assert "example" in stderr
+    assert "osv unavailable" in stderr
+
+
+def test_inventory_failure_details_are_logged_not_reported(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Retain the incomplete warning while moving inventory details to stderr."""
+    dependency = DependencyRecord(
+        name="example", ecosystem="PyPI", version="1.0", is_direct=True
+    )
+    monkeypatch.setattr(
+        cli, "resolve_requirements", lambda *args, **kwargs: RequirementsResult([dependency], True)
+    )
+    monkeypatch.setattr(cli, "IntelligenceCache", lambda **_: FakeCache())
+
+    code, output = run_check([str(project), "--json"])
+
+    decision = json.loads(output)["decision"]
+    assert code == 0
+    assert decision["status"] == "WARN"
+    assert not decision["evidence_complete"]
+    assert decision["reasons"][0]["message"] == "Required evidence is incomplete or unavailable."
+    assert "scanner environment" not in output
+    assert "scanner environment" in capsys.readouterr().err
 
 
 def test_shared_cve_across_advisories_completes(
@@ -211,14 +248,51 @@ def test_shared_cve_across_advisories_completes(
     assert json.loads(output)["decision"]["status"] == GateStatus.WARN.value
 
 
+def test_json_groups_findings_by_dependency_and_version(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep multiple advisories together while separating distinct dependency versions."""
+    dependencies = [
+        DependencyRecord(name="example", ecosystem="PyPI", version="1.0", is_direct=True),
+        DependencyRecord(name="other", ecosystem="PyPI", version="1.0", is_direct=False),
+        DependencyRecord(name="example", ecosystem="PyPI", version="2.0", is_direct=False),
+    ]
+    monkeypatch.setattr(
+        cli, "resolve_requirements", lambda *args, **kwargs: RequirementsResult(dependencies, False)
+    )
+    advisories = [_advisory("GHSA-one"), _advisory("GHSA-two")]
+    monkeypatch.setattr(cli, "IntelligenceCache", lambda **_: FakeCache(advisories=advisories))
+
+    code, output = run_check([str(project), "--json"])
+
+    decision = json.loads(output)["decision"]
+    groups = decision["findings"]
+    assert code == 0
+    assert [(group["dependency"]["name"], group["dependency"]["version"]) for group in groups] == [
+        ("example", "1.0"),
+        ("other", "1.0"),
+        ("example", "2.0"),
+    ]
+    for group in groups:
+        assert [item["advisory"]["advisory_id"] for item in group["findings"]] == [
+            "GHSA-one",
+            "GHSA-two",
+        ]
+        assert all("dependency" not in item and item["finding_id"] for item in group["findings"])
+    assert not groups[1]["dependency"]["is_direct"]
+    assert "run" not in decision
+
+
 def test_block_status_maps_to_exit_code_three(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A BLOCK decision from the pipeline returns a non-zero exit code."""
     body = {"schema_version": "1.0", "decision": {"status": "BLOCK", "reasons": []}}
     blocked = SimpleNamespace(
-        decision=SimpleNamespace(status=GateStatus.BLOCK),
-        model_dump=lambda mode: body,
+        decision=SimpleNamespace(
+            status=GateStatus.BLOCK, findings=[], run=SimpleNamespace(evidence_sources=[])
+        ),
+        model_dump=lambda mode, exclude: body,
     )
     monkeypatch.setattr(cli, "evaluate_ci", lambda **_: blocked)
 
@@ -258,19 +332,25 @@ def test_manifest_outside_repository_is_rejected(project: Path, offline_cache: N
     assert "error:" in output
 
 
-def test_inventory_uses_current_project_files(project: Path, offline_cache: None) -> None:
+def test_inventory_uses_current_project_files(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The CLI inventories the supplied directory's current manifest."""
+    cache = FakeCache()
+    monkeypatch.setattr(cli, "IntelligenceCache", lambda **_: cache)
     (project / "requirements.txt").write_text("other==2.0\n", encoding="utf-8")
     code, output = run_check([str(project), "--json"])
     assert code == 0
-    sources = json.loads(output)["decision"]["run"]["evidence_sources"]
-    osv_source = next(item for item in sources if item["provider"] == "OSV")
-    request = json.loads(osv_source["lookups"][0]["lookup"])
-    assert request["arguments"]["dependency"]["name"] == "other"
+    assert json.loads(output)["decision"]["status"] == "PASS"
+    assert [dependency.name for dependency in cache.queried] == ["other"]
 
 
-def test_optional_commit_uses_committed_manifest(project: Path, offline_cache: None) -> None:
+def test_optional_commit_uses_committed_manifest(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Commit mode ignores subsequent changes to the working-tree manifest."""
+    cache = FakeCache()
+    monkeypatch.setattr(cli, "IntelligenceCache", lambda **_: cache)
     for args in (
         ["init", "-q"],
         ["config", "user.email", "test@example.invalid"],
@@ -284,13 +364,9 @@ def test_optional_commit_uses_committed_manifest(project: Path, offline_cache: N
     ).strip()
     (project / "requirements.txt").write_text("other==2.0\n", encoding="utf-8")
     code, output = run_check([str(project), "--commit", commit, "--json"])
-    decision = json.loads(output)["decision"]
-    sources = decision["run"]["evidence_sources"]
-    osv_source = next(item for item in sources if item["provider"] == "OSV")
-    request = json.loads(osv_source["lookups"][0]["lookup"])
     assert code == 0
-    assert decision["run"]["commit_sha"] == commit
-    assert request["arguments"]["dependency"]["name"] == "example"
+    assert json.loads(output)["decision"]["status"] == "PASS"
+    assert [dependency.name for dependency in cache.queried] == ["example"]
 
 
 def test_unavailable_commit_is_rejected(project: Path, offline_cache: None) -> None:
@@ -328,7 +404,7 @@ def test_local_risk_acceptance_is_reported_without_hiding_evidence(
     decision = json.loads(output)["decision"]
     assert code == 0
     assert decision["accepted_risks"][0]["reason"] == "Temporary mitigation"
-    assert decision["findings"][0]["advisory"]["advisory_id"] == "GHSA-one"
+    assert decision["findings"][0]["findings"][0]["advisory"]["advisory_id"] == "GHSA-one"
 
 
 def test_expired_riskignore_is_an_input_error(project: Path, offline_cache: None) -> None:

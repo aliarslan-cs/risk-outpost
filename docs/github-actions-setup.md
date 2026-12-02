@@ -32,6 +32,10 @@ Add the RiskOutpost check to your GitHub Actions workflow:
 - **status**: Gate decision status (`PASS`, `WARN`, `BLOCK`, or `UNKNOWN` on error)
 - **report**: Full JSON report; also uploaded as the `riskoutpost-report` artifact
 
+The JSON report uses schema `2.0` and groups findings by dependency and version.
+See the [CLI guide](../tests/README.md#2-run-the-cli-against-a-local-project)
+for the report structure and failure logs.
+
 ## Current limitations
 
 - **Gate policy:** an advisory with a documented applicable fix blocks; an

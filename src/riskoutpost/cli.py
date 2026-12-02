@@ -5,7 +5,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
 import yaml  # type: ignore[import-untyped]
 
@@ -17,7 +17,8 @@ from riskoutpost.analysis.requirements_resolution import (
     resolve_requirements,
 )
 from riskoutpost.ci import evaluate_ci
-from riskoutpost.domain.models import GateStatus
+from riskoutpost.domain.ci import CIDecision
+from riskoutpost.domain.models import EvidenceSourceState, GateStatus
 from riskoutpost.domain.policy import PolicyParameters
 from riskoutpost.intelligence.cache import IntelligenceCache
 from riskoutpost.intelligence.pypi import PyPIRegistry
@@ -80,6 +81,24 @@ def _format_human_readable(decision_dict: dict) -> str:
     return "\n".join(lines)
 
 
+def _json_report(decision: CIDecision) -> dict[str, Any]:
+    """Group findings and omit detailed run and failure data from the report."""
+    report = decision.model_dump(mode="json", exclude={"decision": {"run"}})
+    groups: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for finding in decision.decision.findings:
+        dependency = finding.dependency
+        key = (dependency.ecosystem, dependency.name, dependency.version)
+        if key not in groups:
+            groups[key] = {"dependency": dependency.model_dump(mode="json"), "findings": []}
+        groups[key]["findings"].append(finding.model_dump(mode="json", exclude={"dependency"}))
+    report["schema_version"] = "2.0"
+    report["decision"]["findings"] = list(groups.values())
+    for reason in report["decision"]["reasons"]:
+        if reason["code"] == "EVIDENCE_INCOMPLETE":
+            reason["message"] = "Required evidence is incomplete or unavailable."
+    return report
+
+
 def _parse_proposed_versions(versions_str: str | None) -> list[tuple[str, str, str, str]]:
     """Parse comma-separated proposed versions as (ecosystem, name, advisory_id, target_version)."""
     if not versions_str:
@@ -103,6 +122,16 @@ def _parse_proposed_versions(versions_str: str | None) -> list[tuple[str, str, s
 def _progress(message: str) -> None:
     """Write progress to stderr without contaminating the report on stdout."""
     print(f"RiskOutpost: {message}", file=sys.stderr, flush=True)
+
+
+def _log_evidence_failures(decision: CIDecision) -> None:
+    """Write unavailable source and lookup details to stderr."""
+    for source in decision.decision.run.evidence_sources:
+        if source.state is EvidenceSourceState.UNAVAILABLE:
+            _progress(f"{source.provider} unavailable: {source.error}")
+            for lookup in source.lookups:
+                if lookup.state is EvidenceSourceState.UNAVAILABLE:
+                    _progress(f"{source.provider} lookup {lookup.lookup}: {lookup.error}")
 
 
 def check_command(args: argparse.Namespace, output: TextIO = sys.stdout) -> int:
@@ -188,7 +217,8 @@ def check_command(args: argparse.Namespace, output: TextIO = sys.stdout) -> int:
         proposed=candidates,
         risk_acceptances=acceptances,
     )
-    result = decision.model_dump(mode="json")
+    _log_evidence_failures(decision)
+    result = _json_report(decision)
     _progress(f"Evaluation complete: {decision.decision.status.value}")
     if args.json:
         output.write(json.dumps(result, indent=2) + "\n")
