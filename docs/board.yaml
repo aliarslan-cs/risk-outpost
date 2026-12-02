@@ -183,10 +183,11 @@ tasks:
       - "Approved by user and marked Done."
 
   - id: ARCH-04-02
-    state: Todo
+    state: In Progress
     title: Add the CI command-line interface
     description: Add a check command that accepts a repository path, commit context, policy configuration, and optional developer-proposed package versions, then emits human-readable and JSON results. Add an --ecosystem option to select one supported ecosystem per invocation, defaulting to PyPI, and reject unsupported values explicitly. Map BLOCK and execution errors to documented non-zero exits while keeping PASS and WARN distinguishable in output; test ecosystem selection, exit codes, and output schema.
-    llm-comments: []
+    llm-comments:
+      - "In Progress: implementing CLI module with check command, JSON/human-readable output, ecosystem selection, and exit code mapping."
 
   - id: ARCH-04-03
     state: Todo
