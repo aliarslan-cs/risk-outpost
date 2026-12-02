@@ -1,0 +1,92 @@
+name: 'RiskOutpost Dependency Check'
+description: 'Evaluate dependencies for security risks using RiskOutpost'
+branding:
+  icon: 'shield'
+  color: 'red'
+
+inputs:
+  repository:
+    description: 'Path to the repository directory (default: current directory)'
+    required: false
+    default: '.'
+  commit:
+    description: 'Commit SHA to evaluate (40 or 64 hex characters)'
+    required: true
+  ecosystem:
+    description: 'Package ecosystem to check (default: PyPI)'
+    required: false
+    default: 'PyPI'
+  manifest:
+    description: 'Specific manifest file to analyze (optional, auto-detect if omitted)'
+    required: false
+  proposed-versions:
+    description: 'Proposed version upgrades as comma-separated ecosystem:name:advisory_id:target_version entries (optional)'
+    required: false
+  json-output:
+    description: 'Output results in JSON format (true/false, default: false)'
+    required: false
+    default: 'false'
+
+outputs:
+  status:
+    description: 'Gate decision status: PASS, WARN, or BLOCK'
+    value: ${{ steps.riskoutpost.outputs.status }}
+  report:
+    description: 'Full RiskOutpost evaluation report (JSON)'
+    value: ${{ steps.riskoutpost.outputs.report }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+
+    - name: Install RiskOutpost
+      shell: bash
+      run: |
+        python -m pip install --quiet git+https://github.com/${{ github.repository }}.git@${{ github.ref }}
+
+    - name: Run RiskOutpost check
+      id: riskoutpost
+      shell: bash
+      run: |
+        # Build command
+        CMD="python -m riskoutpost.cli check '${{ inputs.repository }}' --commit '${{ inputs.commit }}' --ecosystem '${{ inputs.ecosystem }}'"
+        
+        # Add optional arguments
+        if [ -n "${{ inputs.manifest }}" ]; then
+          CMD="$CMD --manifest '${{ inputs.manifest }}'"
+        fi
+        
+        if [ -n "${{ inputs.proposed-versions }}" ]; then
+          CMD="$CMD --proposed '${{ inputs.proposed-versions }}'"
+        fi
+        
+        if [ "${{ inputs.json-output }}" = "true" ]; then
+          CMD="$CMD --json"
+        fi
+        
+        # Run command
+        OUTPUT=$(eval "$CMD")
+        EXIT_CODE=$?
+        
+        # Parse and extract status from JSON
+        if [ "${{ inputs.json-output }}" = "true" ]; then
+          STATUS=$(echo "$OUTPUT" | python -c "import sys, json; d=json.load(sys.stdin); print(d['decision']['status'])" 2>/dev/null || echo "UNKNOWN")
+          echo "report=${OUTPUT}" >> $GITHUB_OUTPUT
+        else
+          # Extract status from human-readable output
+          STATUS=$(echo "$OUTPUT" | grep "Status:" | sed 's/.*Status: //' | xargs || echo "UNKNOWN")
+          echo "report=${OUTPUT}" >> $GITHUB_OUTPUT
+        fi
+        
+        echo "status=${STATUS}" >> $GITHUB_OUTPUT
+        
+        # Print output
+        echo "$OUTPUT"
+        
+        # Set exit code
+        exit $EXIT_CODE
+      continue-on-error: true

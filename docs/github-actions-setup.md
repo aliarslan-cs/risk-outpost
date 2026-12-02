@@ -1,26 +1,95 @@
 # GitHub Actions Integration
 
-RiskOutpost provides a GitHub Actions workflow for evaluating dependency risk on pull requests.
+RiskOutpost provides a reusable GitHub Actions composite action for evaluating dependency risk in your CI/CD pipelines.
 
-## Setup
+## Quick Start
 
-### 1. Enable the Workflow
+Add the RiskOutpost check to your GitHub Actions workflow:
 
-The workflow is located at `.github/workflows/riskoutpost-check.yml`. It runs automatically on:
-- Pull requests (opened, synchronize, reopened events)
-- Both regular PRs and forked repository PRs
+```yaml
+- name: RiskOutpost Dependency Check
+  uses: aliarslan-cs/risk-outpost/.github/actions/riskoutpost-check@main
+  with:
+    repository: .
+    commit: ${{ github.sha }}
+    ecosystem: PyPI
+    json-output: 'true'
+```
 
-### 2. Configure Permissions
+## Inputs
 
-The workflow requires minimal permissions:
-- `contents: read` - to read the repository code
-- `pull-requests: write` - to comment on pull requests
+- **repository** (optional): Path to the repository directory. Default: `.` (current directory)
+- **commit** (required): Commit SHA to evaluate (40 or 64 hex characters)
+- **ecosystem** (optional): Package ecosystem to check. Default: `PyPI`
+- **manifest** (optional): Specific manifest file to analyze (auto-detect if omitted)
+- **proposed-versions** (optional): Proposed version upgrades in format `ecosystem:name:advisory_id:target_version` (comma-separated for multiple)
+- **json-output** (optional): Output in JSON format. Default: `false`
 
-These are configured in the workflow file and do not require additional GitHub organization settings.
+## Outputs
 
-### 3. Environment Variables (Optional)
+- **status**: Gate decision status (`PASS`, `WARN`, or `BLOCK`)
+- **report**: Full RiskOutpost evaluation report in the requested format
 
-You can configure RiskOutpost behavior through environment variables in your repository settings or workflow:
+## Example Workflow
+
+```yaml
+name: RiskOutpost Check
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  riskoutpost:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Evaluate dependencies
+        id: check
+        uses: aliarslan-cs/risk-outpost/.github/actions/riskoutpost-check@main
+        with:
+          repository: .
+          commit: ${{ github.sha }}
+          json-output: 'true'
+      
+      - name: Comment PR with results
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const status = '${{ steps.check.outputs.status }}';
+            const report = '${{ steps.check.outputs.report }}';
+            
+            const statusEmoji = status === 'PASS' ? '✅' : status === 'BLOCK' ? '🛑' : '⚠️';
+            const comment = `${statusEmoji} **RiskOutpost: ${status}**\n\n\`\`\`json\n${report}\n\`\`\``;
+            
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: comment,
+            });
+      
+      - name: Block on critical findings
+        if: steps.check.outputs.status == 'BLOCK'
+        run: exit 1
+```
+
+## Security Considerations
+
+- The action installs RiskOutpost from the specified GitHub repository and reference
+- Credentials and sensitive data are **not** stored in logs
+- Forked PRs: The action uses public read-only operations only
+- All provider calls are scoped to configured authentication tokens
+
+## Configuration
+
+### Environment Variables
+
+You can configure RiskOutpost behavior through environment variables:
 
 ```yaml
 env:
@@ -31,9 +100,9 @@ env:
   RISKOUTPOST_MAJOR_VERSION_POLICY: "warn"
 ```
 
-### 4. Sensitive Configuration (Secrets)
+### Secrets
 
-For provider credentials, use GitHub repository or organization secrets:
+For authenticated providers, use repository secrets:
 
 ```yaml
 env:
@@ -42,133 +111,59 @@ env:
   RISKOUTPOST_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
 ```
 
-**Important**: Secrets are not exposed to forked PR workflows by default, which is intentional for security.
+## Future Distribution Plans
 
-## Behavior
+RiskOutpost is currently distributed as a **GitHub composite action**. Future versions will support additional distribution channels:
 
-### Exit Codes and PR Status
+### Docker Image (Planned)
 
-- **PASS (exit 0)**: All dependency checks passed. PR can proceed.
-- **WARN (exit 0)**: Some findings require review but do not block. PR can proceed with awareness.
-- **BLOCK (exit 1)**: Critical findings detected. PR is blocked until findings are addressed.
-
-### Output
-
-The workflow provides two outputs:
-
-1. **PR Comment**: A comment on the pull request showing the evaluation status and decision summary
-2. **Artifact**: A `riskoutpost-report.json` artifact containing the full structured decision
-
-### Forked PR Support
-
-For security, the workflow:
-- Checks out the base repository code (read-only)
-- Does not expose secrets to forked PR builds
-- Comments on the PR with evaluation results
-- Uses the merge base for diff analysis on forked PRs
-
-## Customization
-
-### Customize Job Name
-
-Edit the workflow to change the job title or add additional context:
-
-```yaml
-jobs:
-  riskoutpost-check:
-    name: Evaluate dependencies with RiskOutpost (Custom Name)
+```bash
+docker run --rm \
+  -v $(pwd):/workspace \
+  -e RISKOUTPOST_NVD_API_KEY=$NVD_API_KEY \
+  ghcr.io/aliarslan-cs/risk-outpost:latest \
+  check /workspace --commit $COMMIT_SHA
 ```
 
-### Add Additional Checks
+**Benefits:**
+- Language-agnostic (works in any CI/CD system)
+- Reproducible environments
+- Self-contained dependencies
 
-You can extend the workflow to run additional checks:
+### PyPI Package (Planned)
 
-```yaml
-- name: Run custom security scan
-  run: |
-    # Your custom check here
+```bash
+pip install riskoutpost
+riskoutpost check . --commit abc123...
 ```
 
-### Conditional Execution
+**Benefits:**
+- Easy local development and testing
+- Language-native tool for Python projects
+- Fine-grained control in CI/CD pipelines
+- Integration with other Python tools
 
-To run RiskOutpost only on certain conditions (e.g., only for specific files):
+### Installation Timeline
 
-```yaml
-on:
-  pull_request:
-    paths:
-      - 'pyproject.toml'
-      - 'poetry.lock'
-      - 'requirements*.txt'
-      - '*.lock'
-```
+1. **Current**: GitHub Actions composite action
+2. **Next**: Docker image on GitHub Container Registry (ghcr.io)
+3. **Future**: PyPI package for direct pip installation
 
 ## Troubleshooting
 
-### Workflow not triggering on forked PRs
+### Action fails with "Python not found"
 
-This is expected behavior for GitHub Actions. Workflows from forked PRs:
-- Run with read-only access
-- Do not have access to secrets by default
-- Cannot write to the base repository
+The action installs Python 3.12 automatically. Ensure your runner supports it.
 
-The `riskoutpost-check` workflow includes special handling to work safely with forked PRs.
+### "RiskOutpost installation failed"
 
-### Credentials not available
+Verify the repository URL and ref are correct. Check GitHub token permissions if installing from a private repository.
 
-If you need to use authenticated providers (NVD API key, GitHub token, etc.):
-1. Add them as repository secrets
-2. Reference them in the workflow environment using `${{ secrets.SECRET_NAME }}`
-3. Ensure the credentials have appropriate permissions (read-only recommended)
+### Empty report output
 
-### Evaluation failed to complete
+Ensure the commit SHA is valid and the repository contains dependency manifest files.
 
-Check the workflow logs for:
-- Python installation errors
-- RiskOutpost CLI errors
-- Network/provider timeouts
+## Support
 
-The workflow logs are available in the "Actions" tab of your GitHub repository.
+For issues and feature requests, visit: https://github.com/aliarslan-cs/risk-outpost/issues
 
-## Example Result
-
-### PR Comment Output
-
-```
-✅ **RiskOutpost Evaluation: PASS**
-
-Evaluated commit: a1b2c3d4...
-
-{
-  "schema_version": "1.0",
-  "decision": {
-    "status": "PASS",
-    "reasons": []
-  }
-}
-```
-
-### Report Artifact
-
-The `riskoutpost-report.json` artifact contains the complete evaluation:
-
-```json
-{
-  "schema_version": "1.0",
-  "decision": {
-    "status": "PASS",
-    "reasons": []
-  },
-  "recommendation": null,
-  "guardrail_status": null
-}
-```
-
-## Next Steps
-
-After setting up the GitHub Actions workflow:
-
-1. Create a test pull request to verify the workflow runs
-2. Check the PR comments and artifacts for results
-3. Configure environment variables and secrets as needed
-4. Consider adding branch protection rules that require this check to pass
