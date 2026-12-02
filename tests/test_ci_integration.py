@@ -11,7 +11,6 @@ from typing import Callable
 import pytest
 
 from riskoutpost import cli
-from riskoutpost.analysis import vulnerable_locations
 from riskoutpost.analysis.inventory import inventory_dependencies
 from riskoutpost.analysis.python_target import PythonTarget
 from riskoutpost.analysis.requirements_resolution import RequirementsResult
@@ -79,9 +78,9 @@ class InvalidValidator:
     ("scenario", "expected_status", "expected_exit", "reason"),
     [
         ("pass", "PASS", 0, None),
-        ("warn", "WARN", 0, "REACHABILITY_UNKNOWN"),
+        ("warn", "WARN", 0, "NO_KNOWN_FIX"),
         ("block", "BLOCK", 3, "EVIDENCE_INCOMPLETE"),
-        ("invalid_candidate", "BLOCK", 3, "CANDIDATE_INVALID"),
+        ("invalid_candidate", "WARN", 0, "NO_KNOWN_FIX"),
         ("unavailable", "WARN", 0, "EVIDENCE_INCOMPLETE"),
     ],
 )
@@ -106,19 +105,13 @@ def test_real_cli_pipeline_and_read_only_project(
     monkeypatch.setattr(cli, "PyPICandidateVersionValidator", lambda registry: InvalidValidator())
 
     def offline_requirements(
-        repository: Path, commit: str | None, manifest: str, wheelhouse: Path | None,
+        repository: Path, commit: str | None, manifest: str,
         target: PythonTarget | None = None, progress: Callable[[str], None] | None = None,
     ) -> RequirementsResult:
         """Return the fixture's exact inventory without network access."""
-        return RequirementsResult(inventory_dependencies(repository / manifest), {}, False)
+        return RequirementsResult(inventory_dependencies(repository / manifest), False)
 
     monkeypatch.setattr(cli, "resolve_requirements", offline_requirements)
-
-    def unavailable_cve(cve: str) -> dict:
-        """Report a missing routine source without contacting the CVE API."""
-        raise vulnerable_locations.CVELocationError("offline fixture")
-
-    monkeypatch.setattr(vulnerable_locations, "_cve_record", unavailable_cve)
 
     def deny_external_effects(*args: object, **kwargs: object) -> None:
         """Fail if evaluation opens a connection or starts an external command."""

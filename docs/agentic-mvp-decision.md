@@ -1,5 +1,8 @@
 # Agentic MVP Decision
 
+> Historical decision: the current dependency-only gate supersedes the
+> reachability workflow described here. See [architecture](./architecture.md).
+
 ## Decision
 
 For the agentic AI cohort MVP, CrewAI will lead the workflow: agents will invoke

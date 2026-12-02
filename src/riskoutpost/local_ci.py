@@ -1,7 +1,7 @@
 """Gather CI evidence deterministically from a local checkout without an LLM."""
 
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,39 +9,27 @@ from typing import TypeVar
 
 from packaging.utils import canonicalize_name
 
-from riskoutpost.analysis.cli_reachability import CLIReachabilityAnalyzer
+from riskoutpost.analysis.git_access import _git, _GitError
 from riskoutpost.analysis.inventory import inventory_dependencies
-from riskoutpost.analysis.python_reachability import (
-    LocalPythonReachabilityAnalyzer,
-    PythonReachabilityAnalyzer,
-    _git,
-    _GitError,
-)
 from riskoutpost.domain.ci import (
     AdvisoryLookup,
     CIEvidence,
-    FindingSignals,
     ProposedCandidate,
-    advisory_cves,
     source_lookup_key,
 )
 from riskoutpost.domain.models import (
     AdvisoryEvidence,
     CacheMetadata,
-    CvssEvidence,
     DependencyRecord,
-    EpssEvidence,
     EvidenceLookupStatus,
     EvidenceSourceState,
-    KevEvidence,
 )
-from riskoutpost.intelligence import epss, kev, nvd, osv
+from riskoutpost.intelligence import osv
 from riskoutpost.intelligence.cache import CachedResult, IntelligenceCache
 
 POLICY_VERSION = "1.0"
 ANALYZER_VERSION = "1.0"
-_KEV_CATALOG_MAX_AGE = timedelta(days=30)
-_PROVIDER_ERRORS = (osv.OSVError, nvd.NVDError, epss.EPSSError, kev.KEVError)
+_PROVIDER_ERRORS = (osv.OSVError,)
 _T = TypeVar("_T")
 
 
@@ -172,9 +160,6 @@ class LocalCIEvidenceWorkflow:
         repository: Path,
         dependencies: list[DependencyRecord],
         cache: IntelligenceCache,
-        analyzer: (
-            LocalPythonReachabilityAnalyzer | PythonReachabilityAnalyzer | CLIReachabilityAnalyzer
-        ),
         inventory_warning: str | None = None,
         progress: Callable[[str], None] | None = None,
     ) -> None:
@@ -182,7 +167,6 @@ class LocalCIEvidenceWorkflow:
         self._repository = repository
         self._dependencies = dependencies
         self._cache = cache
-        self._analyzer = analyzer
         self._inventory_warning = inventory_warning
         self._progress = progress
 
@@ -193,11 +177,8 @@ class LocalCIEvidenceWorkflow:
         now = datetime.now(UTC)
         observed: dict[str, datetime] = {}
         errors: dict[str, str] = {}
-        lookups: dict[str, list[EvidenceLookupStatus]] = {
-            name: [] for name in ("OSV", "NVD", "EPSS", "KEV")
-        }
+        lookups: dict[str, list[EvidenceLookupStatus]] = {"OSV": []}
         advisory_lookups: list[AdvisoryLookup] = []
-        signals: list[FindingSignals] = []
         dependencies = self._dependencies
         observed["inventory"] = now
         if self._inventory_warning is not None:
@@ -210,7 +191,7 @@ class LocalCIEvidenceWorkflow:
                     f"{dependency.name} {dependency.version}"
                 )
             advisories = self._collect_dependency(
-                dependency, commit_sha, now, observed, lookups, signals
+                dependency, now, observed, lookups
             )
             advisory_lookups.append(AdvisoryLookup(dependency=dependency, advisories=advisories))
 
@@ -218,10 +199,8 @@ class LocalCIEvidenceWorkflow:
             commit_sha=commit_sha,
             dependencies=dependencies,
             advisory_lookups=advisory_lookups,
-            signals=signals,
             source_errors=errors,
             source_observed_at=observed,
-            # Sources with no lookups are not required, e.g. NVD/EPSS/KEV when no CVE exists.
             source_lookups={name: items for name, items in lookups.items() if items},
             recommendation=None,
         )
@@ -229,13 +208,11 @@ class LocalCIEvidenceWorkflow:
     def _collect_dependency(
         self,
         dependency: DependencyRecord,
-        commit_sha: str | None,
         now: datetime,
         observed: dict[str, datetime],
         lookups: dict[str, list[EvidenceLookupStatus]],
-        signals: list[FindingSignals],
     ) -> list[AdvisoryEvidence] | None:
-        """Collect advisories and per-advisory signals for one dependency."""
+        """Collect advisory evidence for one dependency."""
         status, cached = self._lookup(
             "query_osv",
             {"dependency": dependency.model_dump(mode="json")},
@@ -245,82 +222,7 @@ class LocalCIEvidenceWorkflow:
         if cached is None:
             return None
         observed["OSV"] = now
-        result = cached.value
-        for advisory in result:
-            signals.append(
-                self._collect_signals(dependency, advisory, commit_sha, now, observed, lookups)
-            )
-        return result
-
-    def _collect_signals(
-        self,
-        dependency: DependencyRecord,
-        advisory: AdvisoryEvidence,
-        commit_sha: str | None,
-        now: datetime,
-        observed: dict[str, datetime],
-        lookups: dict[str, list[EvidenceLookupStatus]],
-    ) -> FindingSignals:
-        """Gather reachability and CVE-level intelligence for one advisory."""
-        if self._progress is not None:
-            self._progress(
-                f"Checking reachability: {dependency.name} {dependency.version} "
-                f"({advisory.advisory_id})"
-            )
-        if isinstance(self._analyzer, CLIReachabilityAnalyzer):
-            reachability = self._analyzer.analyze(
-                self._repository, commit_sha, dependency, advisory
-            )
-        elif isinstance(self._analyzer, PythonReachabilityAnalyzer):
-            if commit_sha is None:
-                raise ValueError("Commit reachability requires a commit")
-            reachability = self._analyzer.analyze(
-                self._repository, commit_sha, dependency, advisory
-            )
-        else:
-            if commit_sha is not None:
-                raise ValueError("Local reachability cannot analyze a commit")
-            reachability = self._analyzer.analyze(self._repository, dependency)
-        observed["reachability"] = now
-        cvss: list[CvssEvidence] = []
-        epss_scores: list[EpssEvidence] = []
-        kev_records: list[KevEvidence] = []
-        for cve in advisory_cves(advisory):
-            if self._progress is not None:
-                self._progress(f"Checking CVE intelligence: {cve}")
-            status, nvd_cached = self._lookup(
-                "get_nvd_cvss", {"cve_id": cve}, partial(self._cache.get_cvss, cve)
-            )
-            _record(lookups, "NVD", status)
-            if nvd_cached is not None:
-                observed["NVD"] = now
-                cvss.extend(metric.evidence for metric in nvd_cached.value.metrics)
-            status, epss_cached = self._lookup(
-                "get_epss_score", {"cve_id": cve}, partial(self._cache.get_score, cve)
-            )
-            _record(lookups, "EPSS", status)
-            if epss_cached is not None:
-                observed["EPSS"] = now
-                if epss_cached.value.evidence is not None:
-                    epss_scores.append(epss_cached.value.evidence)
-            status, kev_cached = self._lookup(
-                "get_kev_status", {"cve_id": cve}, partial(self._cache.get_kev, cve)
-            )
-            if kev_cached is not None:
-                status = self._with_kev_expiry(status, kev_cached)
-                observed["KEV"] = now
-                kev_records.append(kev_cached.value.evidence)
-            _record(lookups, "KEV", status)
-        listed_kev = [item for item in kev_records if item.listed]
-        kev = listed_kev[0] if listed_kev else next(iter(kev_records), None)
-        return FindingSignals(
-            dependency=dependency,
-            advisory_id=advisory.advisory_id,
-            reachability=reachability,
-            cvss=max(cvss, key=lambda item: item.score, default=None),
-            epss=max(epss_scores, key=lambda item: item.score, default=None),
-            kev=kev,
-        )
+        return cached.value
 
     def _lookup(
         self,
@@ -352,19 +254,6 @@ class LocalCIEvidenceWorkflow:
             ),
         )
         return status, cached
-
-    @staticmethod
-    def _with_kev_expiry(
-        status: EvidenceLookupStatus, cached: CachedResult[kev.KEVResult]
-    ) -> EvidenceLookupStatus:
-        """Attach the catalog expiry that the evaluator requires for KEV evidence."""
-        if status.cache is None:
-            return status
-        expires = cached.value.catalog_released_at + _KEV_CATALOG_MAX_AGE
-        return status.model_copy(
-            update={"cache": status.cache.model_copy(update={"provider_expires_at": expires})}
-        )
-
 
 def build_proposed_candidates(
     dependencies: list[DependencyRecord],

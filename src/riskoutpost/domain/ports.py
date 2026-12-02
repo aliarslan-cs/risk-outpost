@@ -9,7 +9,6 @@ from riskoutpost.domain.models import (
     DependencyRecord,
     DomainModel,
     EvidenceProvenance,
-    ReachabilityEvidence,
 )
 
 
@@ -43,18 +42,4 @@ class CandidateVersionValidator(Protocol):
         self, dependency: DependencyRecord, advisory: AdvisoryEvidence, target_version: str
     ) -> CandidateFix:
         """Return validation states and evidence, including unknown on incomplete checks."""
-        ...
-
-
-class ReachabilityAnalyzer(Protocol):
-    """Analyze dependency reachability without prescribing a language."""
-
-    def analyze(
-        self,
-        repository: Path,
-        commit_sha: str,
-        dependency: DependencyRecord,
-        advisory: AdvisoryEvidence,
-    ) -> ReachabilityEvidence:
-        """Return scoped evidence or an explicit unknown when analysis is inconclusive."""
         ...

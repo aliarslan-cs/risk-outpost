@@ -19,8 +19,6 @@ from mcp.server.lowlevel import Server
 from mcp.shared.memory import create_connected_server_and_client_session
 from mcp.types import Tool
 
-from riskoutpost.analysis.mcp_server import create_server as create_analysis_server
-from riskoutpost.analysis.python_call_graph import TrustedPythonSnapshot
 from riskoutpost.ci import evaluate_ci
 from riskoutpost.crewai_ci import CrewAICIEvidenceWorkflow
 from riskoutpost.crewai_tools import MCPToolError, ScopedMCPTools
@@ -44,7 +42,6 @@ COMMIT = "a" * 40
 CVE = "CVE-2021-44228"
 INTELLIGENCE = {"query_osv", "get_nvd_cvss", "get_epss_score", "get_kev_status"}
 REPOSITORY = {"read_local_file", "list_local_directory", "read_remote_path", "get_remote_commit"}
-ANALYSIS = {"analyze_python_reachability"}
 
 
 class OfflineLLM(BaseLLM):
@@ -90,7 +87,6 @@ def test_approved_tools_work_with_real_crewai_and_mock_mcp() -> None:
     servers = [
         fake_server(INTELLIGENCE, {"advisories": []}),
         fake_server(REPOSITORY, {}),
-        fake_server(ANALYSIS, {}),
     ]
     with start_blocking_portal() as portal:
         manager = portal.wrap_async_context_manager(open_sessions(servers))
@@ -100,7 +96,6 @@ def test_approved_tools_work_with_real_crewai_and_mock_mcp() -> None:
                 portal,
                 intelligence=sessions[0],
                 repository=sessions[1],
-                analysis=sessions[2],
                 commit_sha=COMMIT,
                 max_calls=1,
             )
@@ -111,7 +106,7 @@ def test_approved_tools_work_with_real_crewai_and_mock_mcp() -> None:
                 llm=OfflineLLM(model="fixture"),
                 tools=gateway.tools(),
             )
-            assert {tool.name for tool in agent.tools} == INTELLIGENCE | ANALYSIS
+            assert {tool.name for tool in agent.tools} == INTELLIGENCE
             osv = next(tool for tool in agent.tools if tool.name == "query_osv")
             output = osv.to_structured_tool().invoke(
                 {
@@ -140,23 +135,15 @@ def test_approved_tools_work_with_real_crewai_and_mock_mcp() -> None:
                 gateway.call("read_local_file", {"path": "app.py"})
             with pytest.raises(MCPToolError, match="not allowed"):
                 gateway.call("write_file", {})
-            with pytest.raises(MCPToolError, match="input exceeds"):
+            with pytest.raises(MCPToolError, match="Invalid MCP tool arguments"):
                 gateway.call(
-                    "analyze_python_reachability",
+                    "query_osv",
                     {
                         "dependency": {
                             "name": "x" * 70000,
                             "ecosystem": "PyPI",
                             "version": "1",
                             "is_direct": True,
-                        },
-                        "advisory": {
-                            "advisory_id": "TEST-1",
-                            "affected_versions": ["1"],
-                            "provenance": {
-                                "provider": "fixture",
-                                "retrieved_at": "2026-01-01T00:00:00Z",
-                            },
                         },
                     },
                 )
@@ -187,16 +174,6 @@ def test_repository_tools_preserve_scope_when_explicitly_enabled(tmp_path: Path)
     servers = [
         fake_server(INTELLIGENCE, {}),
         create_server(access),
-        create_analysis_server(
-            TrustedPythonSnapshot(
-                repository=tmp_path,
-                commit_sha=commit,
-                source_root=tmp_path,
-                entry_points=(),
-                packages=(),
-                vulnerable_symbols=(),
-            )
-        ),
     ]
     with start_blocking_portal() as portal:
         manager = portal.wrap_async_context_manager(open_sessions(servers))
@@ -206,7 +183,6 @@ def test_repository_tools_preserve_scope_when_explicitly_enabled(tmp_path: Path)
                 portal,
                 intelligence=sessions[0],
                 repository=sessions[1],
-                analysis=sessions[2],
                 commit_sha=commit,
                 include_repository_content=True,
             )
@@ -218,29 +194,6 @@ def test_repository_tools_preserve_scope_when_explicitly_enabled(tmp_path: Path)
                 gateway.call("read_local_file", {"path": "../app.py"})
             with pytest.raises(MCPToolError, match="arguments"):
                 gateway.call("read_local_file", {"path": "app.py", "commit": "b" * 40})
-            evidence = json.loads(
-                gateway.call(
-                    "analyze_python_reachability",
-                    {
-                        "dependency": {
-                            "name": "example",
-                            "ecosystem": "PyPI",
-                            "version": "1",
-                            "is_direct": True,
-                        },
-                        "advisory": {
-                            "advisory_id": "TEST-1",
-                            "affected_versions": ["1"],
-                            "provenance": {
-                                "provider": "fixture",
-                                "retrieved_at": "2026-01-01T00:00:00Z",
-                            },
-                        },
-                    },
-                )
-            )
-            assert evidence["state"] == "unknown"
-            assert evidence["commit_sha"] == commit
         finally:
             manager.__exit__(None, None, None)
 
@@ -250,7 +203,6 @@ def test_malformed_and_oversized_results_are_rejected(response: dict[str, Any]) 
     servers = [
         fake_server(INTELLIGENCE, response),
         fake_server(REPOSITORY, {}),
-        fake_server(ANALYSIS, {}),
     ]
     with start_blocking_portal() as portal:
         manager = portal.wrap_async_context_manager(open_sessions(servers))
@@ -260,7 +212,6 @@ def test_malformed_and_oversized_results_are_rejected(response: dict[str, Any]) 
                 portal,
                 intelligence=sessions[0],
                 repository=sessions[1],
-                analysis=sessions[2],
                 commit_sha=COMMIT,
             )
             with pytest.raises(MCPToolError):
@@ -283,7 +234,6 @@ def test_tool_timeout_and_unexpected_server_are_explicit() -> None:
     servers = [
         fake_server(INTELLIGENCE, {"advisories": []}, delay=1),
         fake_server(REPOSITORY, {}),
-        fake_server(ANALYSIS, {}),
     ]
     with start_blocking_portal() as portal:
         manager = portal.wrap_async_context_manager(open_sessions(servers))
@@ -293,7 +243,6 @@ def test_tool_timeout_and_unexpected_server_are_explicit() -> None:
                 portal,
                 intelligence=sessions[0],
                 repository=sessions[1],
-                analysis=sessions[2],
                 commit_sha=COMMIT,
                 timeout_seconds=0.1,
             )
@@ -321,7 +270,6 @@ def test_tool_timeout_and_unexpected_server_are_explicit() -> None:
                     portal,
                     intelligence=sessions[0],
                     repository=sessions[1],
-                    analysis=sessions[2],
                     commit_sha=COMMIT,
                 )
         finally:
@@ -332,7 +280,6 @@ def test_server_error_and_wrong_commit_are_rejected() -> None:
     servers = [
         fake_server(INTELLIGENCE, {}, fail=True),
         fake_server(REPOSITORY, {"path": "app.py", "commit": "b" * 40, "content": "fixture"}),
-        fake_server(ANALYSIS, {}),
     ]
     with start_blocking_portal() as portal:
         manager = portal.wrap_async_context_manager(open_sessions(servers))
@@ -342,7 +289,6 @@ def test_server_error_and_wrong_commit_are_rejected() -> None:
                 portal,
                 intelligence=sessions[0],
                 repository=sessions[1],
-                analysis=sessions[2],
                 commit_sha=COMMIT,
                 include_repository_content=True,
             )
@@ -358,7 +304,7 @@ def test_real_intelligence_server_is_accepted(monkeypatch: pytest.MonkeyPatch) -
     """Accept the cached intelligence server through the scoped gateway."""
     get_intelligence_cache.cache_clear()
     monkeypatch.setattr(osv, "query_advisories", lambda dependency: [])
-    servers = [intelligence_server, fake_server(REPOSITORY, {}), fake_server(ANALYSIS, {})]
+    servers = [intelligence_server, fake_server(REPOSITORY, {})]
     with start_blocking_portal() as portal:
         manager = portal.wrap_async_context_manager(open_sessions(servers))
         sessions = manager.__enter__()
@@ -367,7 +313,6 @@ def test_real_intelligence_server_is_accepted(monkeypatch: pytest.MonkeyPatch) -
                 portal,
                 intelligence=sessions[0],
                 repository=sessions[1],
-                analysis=sessions[2],
                 commit_sha=COMMIT,
             )
             assert INTELLIGENCE <= {tool.name for tool in gateway.tools()}
@@ -408,7 +353,7 @@ def test_cache_status_and_refresh_failure_reach_ci(
         return []
 
     monkeypatch.setattr(osv, "query_advisories", fetch)
-    servers = [intelligence_server, fake_server(REPOSITORY, {}), fake_server(ANALYSIS, {})]
+    servers = [intelligence_server, fake_server(REPOSITORY, {})]
     dependency = DependencyRecord(name="example", ecosystem="PyPI", version="1", is_direct=True)
     args = {"dependency": dependency.model_dump(mode="json")}
     request = RequiredToolCall(name="query_osv", arguments=args)
@@ -420,7 +365,6 @@ def test_cache_status_and_refresh_failure_reach_ci(
                 portal,
                 intelligence=sessions[0],
                 repository=sessions[1],
-                analysis=sessions[2],
                 commit_sha=COMMIT,
             )
             delegate = next(tool for tool in gateway.tools() if tool.name == "query_osv")
@@ -484,9 +428,7 @@ def test_cache_status_and_refresh_failure_reach_ci(
             second_request = RequiredToolCall(name="query_osv", arguments=second_args)
             recorded.run(**second_args)
             inventory = inventory.model_copy(
-                update={
-                    "output": {"dependencies": [args["dependency"], second_args["dependency"]]}
-                }
+                update={"output": {"dependencies": [args["dependency"], second_args["dependency"]]}}
             )
             partial = decision((second_request,))
             source = next(item for item in partial.run.evidence_sources if item.provider == "OSV")

@@ -17,7 +17,6 @@ from riskoutpost.domain.models import (
     GateDecision,
     GateStatus,
     KevEvidence,
-    ReachabilityEvidence,
 )
 
 _CVE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}\Z")
@@ -53,7 +52,6 @@ class FindingSignals(DomainModel):
 
     dependency: DependencyRecord
     advisory_id: str = Field(min_length=1)
-    reachability: ReachabilityEvidence | None = None
     cvss: CvssEvidence | None = None
     epss: EpssEvidence | None = None
     kev: KevEvidence | None = None

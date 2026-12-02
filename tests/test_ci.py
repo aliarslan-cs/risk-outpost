@@ -16,7 +16,6 @@ from riskoutpost.crewai_workflow import (
 from riskoutpost.domain.ci import (
     AdvisoryLookup,
     CIEvidence,
-    FindingSignals,
     GateRecommendation,
     ProposedCandidate,
     SuggestedCandidate,
@@ -25,26 +24,16 @@ from riskoutpost.domain.ci import (
 from riskoutpost.domain.models import (
     AdvisoryEvidence,
     CacheMetadata,
-    CallSite,
     CandidateFix,
-    CvssEvidence,
     DependencyRecord,
-    EpssEvidence,
     EvidenceLookupStatus,
     EvidenceProvenance,
     EvidenceSourceState,
     GateDecision,
     GateStatus,
-    KevEvidence,
-    ReachabilityEvidence,
-    ReachabilityState,
-    RiskAcceptance,
     ValidationState,
 )
 from riskoutpost.domain.policy import PolicyParameters
-from riskoutpost.intelligence.epss import EPSSResult
-from riskoutpost.intelligence.kev import KEVResult
-from riskoutpost.intelligence.nvd import NVDMetric, NVDResult
 
 COMMIT = "a" * 40
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
@@ -53,7 +42,7 @@ DEPENDENCY = DependencyRecord(name="example", ecosystem="PyPI", version="1", is_
 ADVISORY = AdvisoryEvidence(
     advisory_id="CVE-2025-1234", affected_versions=["1"], provenance=PROVENANCE
 )
-TIMES = dict.fromkeys(("inventory", "OSV", "reachability", "NVD", "EPSS", "KEV"), NOW)
+TIMES = dict.fromkeys(("inventory", "OSV"), NOW)
 
 
 def cache_lookups() -> dict[str, list[EvidenceLookupStatus]]:
@@ -61,9 +50,6 @@ def cache_lookups() -> dict[str, list[EvidenceLookupStatus]]:
     observed = datetime.now(UTC) - timedelta(seconds=1)
     requests = {
         "OSV": ("query_osv", {"dependency": DEPENDENCY.model_dump(mode="json")}),
-        "NVD": ("get_nvd_cvss", {"cve_id": ADVISORY.advisory_id}),
-        "EPSS": ("get_epss_score", {"cve_id": ADVISORY.advisory_id}),
-        "KEV": ("get_kev_status", {"cve_id": ADVISORY.advisory_id}),
     }
     return {
         name: [
@@ -112,36 +98,12 @@ def run(evidence: CIEvidence, proposed: tuple[ProposedCandidate, ...] = ()) -> G
     ).decision
 
 
-def evidence(
-    state: ReachabilityState = ReachabilityState.REACHABLE,
-    *,
-    kev: bool = False,
-    epss: float = 0.01,
-) -> CIEvidence:
+def evidence() -> CIEvidence:
+    """Provide one advisory and the required inventory and OSV evidence."""
     return CIEvidence(
         commit_sha=COMMIT,
         dependencies=[DEPENDENCY],
         advisory_lookups=[AdvisoryLookup(dependency=DEPENDENCY, advisories=[ADVISORY])],
-        signals=[
-            FindingSignals(
-                dependency=DEPENDENCY,
-                advisory_id=ADVISORY.advisory_id,
-                reachability=ReachabilityEvidence(
-                    state=state,
-                    analysis_scope="fixture",
-                    analyzer="fixture",
-                    analyzer_version="1",
-                    commit_sha=COMMIT,
-                    call_sites=[CallSite(path="app.py")]
-                    if state is ReachabilityState.REACHABLE
-                    else [],
-                    unknown_reason="incomplete" if state is ReachabilityState.UNKNOWN else None,
-                ),
-                cvss=CvssEvidence(score=5, provenance=PROVENANCE),
-                epss=EpssEvidence(score=epss, provenance=PROVENANCE),
-                kev=KevEvidence(listed=kev, provenance=PROVENANCE),
-            )
-        ],
         source_observed_at=TIMES,
         source_lookups=cache_lookups(),
     )
@@ -158,6 +120,69 @@ def test_clean_inventory_passes() -> None:
     result = run(clean)
     assert result.status is GateStatus.PASS
     assert result.evidence_complete
+
+
+@pytest.mark.parametrize("direct", [True, False])
+def test_advisory_fix_blocks_without_reachability_or_cve_intelligence(direct: bool) -> None:
+    """Block fixed advisories for direct and transitive dependencies using only OSV."""
+    data = evidence()
+    dependency = DEPENDENCY.model_copy(update={"is_direct": direct})
+    data.dependencies = [dependency]
+    data.advisory_lookups = [
+        AdvisoryLookup(
+            dependency=dependency,
+            advisories=[ADVISORY.model_copy(update={"fixed_versions": ["2"]})],
+        )
+    ]
+    data.source_lookups["OSV"][0].lookup = source_lookup_key(
+        "query_osv", {"dependency": dependency.model_dump(mode="json")}
+    )
+    result = run(data)
+    assert result.status is GateStatus.BLOCK
+    assert result.evidence_complete
+    assert {source.provider for source in result.run.evidence_sources} == {"inventory", "OSV"}
+    assert "reachability" not in result.model_dump_json()
+
+
+def test_fixed_finding_blocks_when_another_has_no_fix() -> None:
+    """Keep both findings and apply the strongest vulnerability outcome."""
+    data = evidence()
+    data.advisory_lookups[0].advisories = [
+        ADVISORY,
+        ADVISORY.model_copy(update={"advisory_id": "TEST-2", "fixed_versions": ["2"]}),
+    ]
+    result = run(data)
+    assert result.status is GateStatus.BLOCK
+    assert len(result.findings) == 2
+    assert {reason.code for reason in result.reasons} == {"NO_KNOWN_FIX", "FIX_AVAILABLE"}
+
+
+def test_optional_intelligence_failure_does_not_change_gate() -> None:
+    """Keep non-required intelligence failures from affecting OSV-only decisions."""
+    data = evidence()
+    data.advisory_lookups[0].advisories = []
+    data.source_errors["KEV"] = "unavailable"
+    result = run(data)
+    assert result.status is GateStatus.PASS
+    assert result.evidence_complete
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_missing_advisory_lookup_is_incomplete(strict: bool) -> None:
+    """Never pass when OSV fails, and honor the explicit strict setting."""
+    data = evidence()
+    data.advisory_lookups[0].advisories = None
+    result = evaluate_ci(
+        repository="example",
+        commit_sha=COMMIT,
+        workflow=FakeWorkflow(data),
+        validators={},
+        parameters=PolicyParameters(epss_threshold=0.1, strict_unknown_evidence=strict),
+        policy_version="1",
+        analyzer_version="1",
+    ).decision
+    assert result.status is (GateStatus.BLOCK if strict else GateStatus.WARN)
+    assert not result.evidence_complete
 
 
 def test_cache_hit_age_and_retrieval_time_are_reported() -> None:
@@ -250,33 +275,6 @@ def test_missing_package_lookup_metadata_cannot_be_masked_by_another_package() -
     assert any(item.lookup == missing_key and item.error for item in source.lookups)
 
 
-@pytest.mark.parametrize("provider", ["NVD", "EPSS", "KEV"])
-def test_missing_cve_lookup_metadata_cannot_be_masked_by_another_cve(provider: str) -> None:
-    """Require each provider's metadata for every CVE, including aliases."""
-    data = evidence(ReachabilityState.NOT_FOUND_IN_SCOPE)
-    advisory = ADVISORY.model_copy(update={"aliases": ["CVE-2025-5678"]})
-    data.advisory_lookups[0].advisories = [advisory]
-    result = run(data)
-    source = next(item for item in result.run.evidence_sources if item.provider == provider)
-    assert result.status is GateStatus.WARN and not result.evidence_complete
-    assert source.state is EvidenceSourceState.UNAVAILABLE
-    assert any("CVE-2025-5678" in item.lookup and item.error for item in source.lookups)
-
-
-def test_advisory_without_cve_cannot_have_complete_intelligence() -> None:
-    """Do not accept unrelated intelligence for an advisory without a CVE."""
-    data = evidence(ReachabilityState.NOT_FOUND_IN_SCOPE)
-    data.advisory_lookups[0].advisories = [ADVISORY.model_copy(update={"advisory_id": "GHSA-123"})]
-    data.signals[0].advisory_id = "GHSA-123"
-    result = run(data)
-    assert result.status is GateStatus.WARN and not result.evidence_complete
-    assert {source.provider for source in result.run.evidence_sources if source.error} >= {
-        "NVD",
-        "EPSS",
-        "KEV",
-    }
-
-
 @pytest.mark.parametrize("status", ["failed", "omitted"])
 def test_adapter_aggregates_required_lookups_independently(
     status: Literal["failed", "omitted"],
@@ -348,127 +346,6 @@ def test_missing_cache_metadata_cannot_look_complete() -> None:
     assert "cache metadata missing" in (source.lookups[0].error or "")
 
 
-def test_expired_kev_catalog_is_incomplete_even_with_fresh_cache() -> None:
-    """Keep catalog freshness independent from the cache entry's TTL."""
-    data = evidence(ReachabilityState.NOT_FOUND_IN_SCOPE)
-    lookup = data.source_lookups["KEV"][0]
-    assert lookup.cache is not None
-    lookup.cache = lookup.cache.model_copy(
-        update={"provider_expires_at": datetime.now(UTC) - timedelta(seconds=1)}
-    )
-    result = run(data)
-    source = next(item for item in result.run.evidence_sources if item.provider == "KEV")
-    assert not result.evidence_complete
-    assert source.state is EvidenceSourceState.UNAVAILABLE
-    assert source.lookups[0].error and "stale" in source.lookups[0].error
-
-
-@pytest.mark.parametrize(("kev", "epss"), [(True, 0.01), (False, 0.11)])
-def test_reachable_exploitation_evidence_blocks(kev: bool, epss: float) -> None:
-    assert run(evidence(kev=kev, epss=epss)).status is GateStatus.BLOCK
-
-
-def test_ci_evaluation_reports_accepted_reachable_finding() -> None:
-    """A valid exception downgrades one reachable finding and retains evidence."""
-    data = evidence(kev=True)
-    acceptance = RiskAcceptance(
-        finding_id="PyPI:example:1:CVE-2025-1234",
-        reason="Reviewed mitigation",
-        expires=(datetime.now(UTC) + timedelta(days=1)).date(),
-    )
-    decision = evaluate_ci(
-        repository="example",
-        commit_sha=COMMIT,
-        workflow=FakeWorkflow(data),
-        validators={"PyPI": InvalidValidator()},
-        parameters=PolicyParameters(epss_threshold=0.1),
-        policy_version="1",
-        analyzer_version="1",
-        risk_acceptances=[acceptance],
-    ).decision
-    assert decision.status is GateStatus.WARN
-    assert decision.accepted_risks == [acceptance]
-    assert decision.findings[0].kev is not None
-    assert decision.findings[0].kev.listed
-
-
-def test_ci_blocks_reachable_vulnerability_without_high_exploit_signals() -> None:
-    """A reachable finding blocks even without KEV or high EPSS."""
-    decision = run(evidence(kev=False, epss=0.01))
-    assert decision.status is GateStatus.BLOCK
-    assert "REACHABLE_VULNERABILITY" in {reason.code for reason in decision.reasons}
-
-
-def test_non_reachable_warns_without_losing_completeness() -> None:
-    result = run(evidence(ReachabilityState.NOT_FOUND_IN_SCOPE))
-    assert result.status is GateStatus.WARN
-    assert result.evidence_complete
-
-
-@pytest.mark.parametrize("missing", ["inventory", "OSV", "reachability", "KEV", "timestamp"])
-def test_omitted_failed_or_inconclusive_evidence_is_incomplete(missing: str) -> None:
-    """Missing evidence remains incomplete independently of reachability-based blocks."""
-    data = evidence(ReachabilityState.NOT_FOUND_IN_SCOPE)
-    if missing == "inventory":
-        data = CIEvidence(commit_sha=COMMIT, dependencies=None)
-    elif missing == "OSV":
-        data.advisory_lookups[0].advisories = None
-        data.signals = []
-    elif missing == "reachability":
-        data.signals[0].reachability = None
-    elif missing == "KEV":
-        data.source_errors["KEV"] = "One of multiple lookups failed"
-    else:
-        del data.source_observed_at["OSV"]
-    result = run(data)
-    assert result.status is GateStatus.WARN
-    assert not result.evidence_complete
-
-
-def test_unknown_reachability_is_incomplete() -> None:
-    result = run(evidence(ReachabilityState.UNKNOWN))
-    assert result.status is GateStatus.WARN
-    assert not result.evidence_complete
-
-
-@pytest.mark.parametrize("provider_failure", [False, True])
-def test_strict_policy_distinguishes_unknown_reachability_from_provider_failure(
-    provider_failure: bool,
-) -> None:
-    """Unknown reachability warns; independent provider failures may still block."""
-    data = evidence(ReachabilityState.UNKNOWN)
-    if provider_failure:
-        data.source_errors["OSV"] = "One lookup failed"
-    result = evaluate_ci(
-        repository="example",
-        commit_sha=COMMIT,
-        workflow=FakeWorkflow(data),
-        validators={"PyPI": InvalidValidator()},
-        parameters=PolicyParameters(epss_threshold=0.1, strict_unknown_evidence=True),
-        policy_version="1",
-        analyzer_version="1",
-    ).decision
-    assert result.status is (GateStatus.BLOCK if provider_failure else GateStatus.WARN)
-    assert not result.evidence_complete
-    reachability = next(
-        source for source in result.run.evidence_sources if source.provider == "reachability"
-    )
-    assert reachability.state is EvidenceSourceState.UNAVAILABLE
-    assert any(reason.code == "REACHABILITY_UNKNOWN" for reason in result.reasons)
-
-
-def test_relied_on_invalid_candidate_blocks() -> None:
-    proposal = ProposedCandidate(
-        dependency=DEPENDENCY,
-        advisory_id=ADVISORY.advisory_id,
-        target_version="2",
-        remediation_accepted=True,
-    )
-    result = run(evidence(), proposed=(proposal,))
-    assert result.status is GateStatus.BLOCK
-    assert "CANDIDATE_INVALID" in {reason.code for reason in result.reasons}
-
-
 def test_mismatched_commit_and_ambiguous_evidence_are_rejected() -> None:
     with pytest.raises(CIEvaluationError, match="different commit"):
         run(evidence().model_copy(update={"commit_sha": "b" * 40}))
@@ -482,40 +359,9 @@ def test_mismatched_commit_and_ambiguous_evidence_are_rejected() -> None:
         run(data)
 
 
-def test_adapter_tracks_missing_calls_instead_of_trusting_explanation() -> None:
-    def record(name: str, arguments: dict, output: dict) -> ToolEvidence:
-        return ToolEvidence(
-            request=RequiredToolCall(name=name, arguments=arguments),
-            status="available",
-            output=output,
-            observed_at=NOW,
-        )
-
-    dep = DEPENDENCY.model_dump(mode="json")
-    investigation = InvestigationResult(
-        mode="ci",
-        explanation=Explanation(explanation="Everything is safe"),
-        evidence=[
-            record("inventory_dependencies", {}, {"dependencies": [dep]}),
-            record(
-                "query_osv", {"dependency": dep}, {"advisories": [ADVISORY.model_dump(mode="json")]}
-            ),
-        ],
-    )
-    result = run(CrewAICIEvidenceWorkflow._convert(COMMIT, investigation))
-    assert result.status is GateStatus.WARN
-    assert not result.evidence_complete
-    assert {source.provider for source in result.run.evidence_sources if source.error} >= {
-        "reachability",
-        "NVD",
-        "EPSS",
-        "KEV",
-    }
-
-
 @pytest.mark.parametrize("recommendation", [GateStatus.WARN, GateStatus.BLOCK])
-def test_coordinator_can_raise_a_clean_gate_decision(recommendation: GateStatus) -> None:
-    """Let the coordinator make a stricter decision while preserving its rationale."""
+def test_coordinator_cannot_change_a_clean_gate_decision(recommendation: GateStatus) -> None:
+    """Retain the recommendation while enforcing the deterministic dependency policy."""
     clean = CIEvidence(
         commit_sha=COMMIT,
         dependencies=[DEPENDENCY],
@@ -533,31 +379,10 @@ def test_coordinator_can_raise_a_clean_gate_decision(recommendation: GateStatus)
         policy_version="1",
         analyzer_version="1",
     )
-    assert result.decision.status is recommendation
+    assert result.decision.status is GateStatus.PASS
     assert result.guardrail_status is GateStatus.PASS
     assert result.recommendation is not None
     assert result.recommendation.rationale == "Risk warrants review."
-
-
-@pytest.mark.parametrize("problem", ["missing", "kev", "invalid_candidate"])
-def test_coordinator_cannot_override_safety_guardrails(problem: str) -> None:
-    """Prevent optimistic recommendations from bypassing evidence or candidate checks."""
-    data = evidence(
-        ReachabilityState.UNKNOWN if problem == "missing" else ReachabilityState.REACHABLE,
-        kev=problem == "kev",
-    )
-    data.recommendation = GateRecommendation(status=GateStatus.PASS, rationale="Looks safe.")
-    if problem == "missing":
-        data.source_errors["OSV"] = "One lookup failed."
-    if problem == "invalid_candidate":
-        data.recommendation.candidates = [
-            SuggestedCandidate(
-                dependency=DEPENDENCY, advisory_id=ADVISORY.advisory_id, target_version="2"
-            )
-        ]
-    result = run(data)
-    assert result.status is (GateStatus.WARN if problem == "missing" else GateStatus.BLOCK)
-    assert "RECOMMENDATION_OVERRIDDEN" in {reason.code for reason in result.reasons}
 
 
 def test_suggested_candidate_conflicting_with_caller_is_rejected() -> None:
@@ -591,74 +416,5 @@ def test_adapter_preserves_coordinator_recommendation() -> None:
     converted = CrewAICIEvidenceWorkflow._convert(COMMIT, investigation)
     assert converted.recommendation == recommendation
     result = run(converted)
-    assert result.status is GateStatus.BLOCK
+    assert result.status is GateStatus.WARN
     assert not result.evidence_complete
-
-
-def test_adapter_aggregates_multiple_cves_and_retains_partial_failures() -> None:
-    advisory = ADVISORY.model_copy(update={"aliases": ["CVE-2025-5678"]})
-    dep = DEPENDENCY.model_dump(mode="json")
-    reach = evidence().signals[0].reachability
-    assert reach is not None
-    records: list[ToolEvidence] = []
-
-    def add(name: str, arguments: dict, output: dict) -> None:
-        records.append(
-            ToolEvidence(
-                request=RequiredToolCall(name=name, arguments=arguments),
-                status="available",
-                output=output,
-                observed_at=NOW,
-            )
-        )
-
-    add("inventory_dependencies", {}, {"dependencies": [dep]})
-    add("query_osv", {"dependency": dep}, {"advisories": [advisory.model_dump(mode="json")]})
-    add(
-        "analyze_python_reachability",
-        {"dependency": dep, "advisory": advisory.model_dump(mode="json")},
-        reach.model_dump(mode="json"),
-    )
-    for cve, score, listed in [("CVE-2025-1234", 0.01, False), ("CVE-2025-5678", 0.2, True)]:
-        args = {"cve_id": cve}
-        nvd = NVDResult(
-            cve_id=cve,
-            found=True,
-            metrics=[
-                NVDMetric(
-                    version="3.1",
-                    source="fixture",
-                    metric_type="primary",
-                    evidence=CvssEvidence(score=5, provenance=PROVENANCE),
-                )
-            ],
-            provenance=PROVENANCE,
-        )
-        add("get_nvd_cvss", args, nvd.model_dump(mode="json"))
-        epss = EPSSResult(
-            cve_id=cve,
-            score_date=None,
-            evidence=EpssEvidence(score=score, provenance=PROVENANCE),
-            provenance=PROVENANCE,
-        )
-        add("get_epss_score", args, epss.model_dump(mode="json"))
-        kev = KEVResult(
-            cve_id=cve,
-            catalog_version="1",
-            catalog_released_at=NOW,
-            evidence=KevEvidence(listed=listed, provenance=PROVENANCE),
-        )
-        add("get_kev_status", args, kev.model_dump(mode="json"))
-    investigation = InvestigationResult(
-        mode="ci", explanation=Explanation(explanation="fixture"), evidence=records
-    )
-    converted = CrewAICIEvidenceWorkflow._convert(COMMIT, investigation)
-    assert converted.signals[0].kev is not None and converted.signals[0].kev.listed
-    assert converted.signals[0].epss is not None and converted.signals[0].epss.score == 0.2
-    result = run(converted)
-    assert result.status is GateStatus.BLOCK
-    assert result.evidence_complete is False  # Fix availability has not been established.
-    records.pop()
-    investigation.evidence = records
-    partial = CrewAICIEvidenceWorkflow._convert(COMMIT, investigation)
-    assert "KEV" in partial.source_errors

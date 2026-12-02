@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "riskoutpost"
 version = "0.1.0"
-description = "Dual-mode CVE triage and reachability remediation system"
+description = "Dependency vulnerability triage and remediation for CI"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
 license = "MIT"
@@ -14,7 +14,6 @@ dependencies = [
     "crewai==1.15.45",
     "mcp>=1.30,<2",
     "packaging>=24,<27",
-    "pycg==1.0.0",
     "pydantic>=2.11,<3",
     "pydantic-settings>=2.5.2,<3",
     "resolvelib>=1.1,<2",

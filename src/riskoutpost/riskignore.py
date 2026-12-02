@@ -6,7 +6,7 @@ from pathlib import Path
 import yaml  # type: ignore[import-untyped]
 from pydantic import TypeAdapter
 
-from riskoutpost.analysis.python_reachability import _git, _GitError
+from riskoutpost.analysis.git_access import _git, _GitError
 from riskoutpost.domain.models import RiskAcceptance
 
 _MAX_SIZE = 64 * 1024

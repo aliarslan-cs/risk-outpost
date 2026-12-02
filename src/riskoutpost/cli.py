@@ -5,12 +5,10 @@ import json
 import re
 import sys
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import TextIO
 
 import yaml  # type: ignore[import-untyped]
 
-from riskoutpost.analysis.cli_reachability import CLIReachabilityAnalyzer
 from riskoutpost.analysis.inventory import inventory_dependencies
 from riskoutpost.analysis.python_target import python_target
 from riskoutpost.analysis.python_version_validation import PyPICandidateVersionValidator
@@ -18,7 +16,6 @@ from riskoutpost.analysis.requirements_resolution import (
     RequirementsResolutionError,
     resolve_requirements,
 )
-from riskoutpost.analysis.vulnerable_locations import load_location_mappings
 from riskoutpost.ci import evaluate_ci
 from riskoutpost.domain.models import GateStatus
 from riskoutpost.domain.policy import PolicyParameters
@@ -80,27 +77,6 @@ def _format_human_readable(decision_dict: dict) -> str:
     else:
         lines.append("  (no reasons)")
 
-    seen: set[tuple[str, str]] = set()
-    for finding in decision.get("findings", []):
-        dependency = finding["dependency"]
-        identity = (dependency["name"], dependency["version"])
-        usage = finding["reachability"].get("library_usage")
-        if usage is None or identity in seen:
-            continue
-        seen.add(identity)
-        lines.extend(["", f"Library usage: {identity[0]} {identity[1]} ({usage['state']})"])
-        for path in usage["call_paths"]:
-            lines.append("  - " + " -> ".join(
-                f"{site['path']}:{site['line']} ({site['symbol']})" for site in path
-            ))
-        for limitation in usage["limitations"]:
-            lines.append(f"  - Limitation: {limitation}")
-        if finding["reachability"]["state"] == "unknown":
-            for site in finding["reachability"]["call_sites"]:
-                lines.append(
-                    f"  - Reference: {site['path']}:{site['line']} ({site['symbol']})"
-                )
-
     return "\n".join(lines)
 
 
@@ -142,10 +118,7 @@ def check_command(args: argparse.Namespace, output: TextIO = sys.stdout) -> int:
         output.write("error: commit must be 40 or 64 lowercase hex characters\n")
         return 2
     try:
-        wheelhouse = Path(args.wheelhouse).resolve() if args.wheelhouse else None
         target = python_target(args.python_version)
-        if wheelhouse is not None and not wheelhouse.is_dir():
-            raise ValueError("Wheelhouse must be an existing directory")
         if args.commit:
             selected = resolve_manifest_at_commit(repository, args.commit, args.manifest)
         else:
@@ -154,17 +127,14 @@ def check_command(args: argparse.Namespace, output: TextIO = sys.stdout) -> int:
         _progress(f"Selected manifest: {selected}")
         parameters = _policy_parameters(args.policy_file)
         acceptances = load_risk_acceptances(repository, args.commit)
-        mappings = load_location_mappings(repository, args.commit)
         proposals = _parse_proposed_versions(args.proposed)
-        source_wheels = None
         inventory_warning = None
         if Path(selected).suffix.casefold() in {".txt", ".in"}:
             _progress(f"Resolving requirements for Python {target.version} on this platform")
             resolved = resolve_requirements(
-                repository, args.commit, selected, wheelhouse, target, progress=_progress
+                repository, args.commit, selected, target, progress=_progress
             )
             dependencies = resolved.dependencies
-            source_wheels = resolved.wheels
             if resolved.assumed:
                 inventory_warning = (
                     "Requirements were resolved for the scanner environment; selected versions "
@@ -200,32 +170,24 @@ def check_command(args: argparse.Namespace, output: TextIO = sys.stdout) -> int:
         output.write(f"error: {exc}\n")
         return 1
 
-    with TemporaryDirectory(prefix="riskoutpost-snapshot-") as directory:
-        analyzer = CLIReachabilityAnalyzer(
-            repository, args.commit, dependencies, args.manifest, mappings, Path(directory),
-            wheelhouse, source_wheels,
-            target.tags if args.python_version else None,
-            _progress,
-        )
-        workflow = LocalCIEvidenceWorkflow(
-            repository=repository,
-            dependencies=dependencies,
-            cache=IntelligenceCache(),
-            analyzer=analyzer,
-            inventory_warning=inventory_warning,
-            progress=_progress,
-        )
-        decision = evaluate_ci(
-            repository=str(repository),
-            commit_sha=args.commit,
-            workflow=workflow,
-            validators={"PyPI": PyPICandidateVersionValidator(PyPIRegistry())},
-            parameters=parameters,
-            policy_version=POLICY_VERSION,
-            analyzer_version=ANALYZER_VERSION,
-            proposed=candidates,
-            risk_acceptances=acceptances,
-        )
+    workflow = LocalCIEvidenceWorkflow(
+        repository=repository,
+        dependencies=dependencies,
+        cache=IntelligenceCache(),
+        inventory_warning=inventory_warning,
+        progress=_progress,
+    )
+    decision = evaluate_ci(
+        repository=str(repository),
+        commit_sha=args.commit,
+        workflow=workflow,
+        validators={"PyPI": PyPICandidateVersionValidator(PyPIRegistry())},
+        parameters=parameters,
+        policy_version=POLICY_VERSION,
+        analyzer_version=ANALYZER_VERSION,
+        proposed=candidates,
+        risk_acceptances=acceptances,
+    )
     result = decision.model_dump(mode="json")
     _progress(f"Evaluation complete: {decision.decision.status.value}")
     if args.json:
@@ -256,7 +218,7 @@ def create_parser() -> argparse.ArgumentParser:
     )
     check.add_argument(
         "--commit",
-        help="Optional full Git commit SHA; inventories and scans committed files",
+        help="Optional full Git commit SHA; inventories committed manifests",
     )
     check.add_argument(
         "--ecosystem",
@@ -281,10 +243,6 @@ def create_parser() -> argparse.ArgumentParser:
         "--policy-file",
         type=str,
         help="Policy configuration file (YAML or JSON)",
-    )
-    check.add_argument(
-        "--wheelhouse",
-        help="Use locked wheels from this directory instead of downloading them from PyPI",
     )
     check.add_argument(
         "--python-version",

@@ -19,8 +19,6 @@ from riskoutpost.domain.models import (
     GateDecision,
     GateStatus,
     KevEvidence,
-    ReachabilityEvidence,
-    ReachabilityState,
     RunMetadata,
     ValidationState,
 )
@@ -113,37 +111,6 @@ def test_evidence_source_status_requires_explicit_failure_details() -> None:
 
     with pytest.raises(ValidationError):
         EvidenceSourceStatus(provider="NVD", state=EvidenceSourceState.UNAVAILABLE)
-
-
-def test_reachability_requires_call_site_or_unknown_reason() -> None:
-    """Prevent unsupported analyzer conclusions from appearing definitive."""
-    with pytest.raises(ValidationError):
-        ReachabilityEvidence(
-            state=ReachabilityState.REACHABLE,
-            analysis_scope="production Python modules",
-            analyzer="ast",
-            analyzer_version="1",
-            commit_sha=COMMIT_SHA,
-        )
-
-    unknown = ReachabilityEvidence(
-        state=ReachabilityState.UNKNOWN,
-        analysis_scope="production Python modules",
-        analyzer="ast",
-        analyzer_version="1",
-        commit_sha=COMMIT_SHA,
-        unknown_reason="dynamic import is not supported",
-    )
-    assert unknown.state is ReachabilityState.UNKNOWN
-    reachable = ReachabilityEvidence(
-        state=ReachabilityState.REACHABLE,
-        analysis_scope="production Python modules",
-        analyzer="ast",
-        analyzer_version="1",
-        commit_sha=COMMIT_SHA,
-        call_sites=[{"path": "src/app.py", "line": 10, "symbol": "requests.get"}],
-    )
-    assert reachable.call_sites[0].line == 10
 
 
 def test_valid_candidate_checks_require_provenance() -> None:

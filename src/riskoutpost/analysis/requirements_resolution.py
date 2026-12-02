@@ -1,4 +1,4 @@
-"""Resolve project requirements against bounded PyPI wheel metadata."""
+"""Resolve project requirements against bounded PyPI distribution metadata."""
 
 import hashlib
 import json
@@ -7,15 +7,19 @@ import re
 import time
 from dataclasses import dataclass
 from email.parser import BytesParser
-from io import BytesIO
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Mapping, Sequence
 from urllib.parse import quote, urlsplit
-from zipfile import BadZipFile, ZipFile
 
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
-from packaging.utils import InvalidWheelFilename, canonicalize_name, parse_wheel_filename
+from packaging.utils import (
+    InvalidSdistFilename,
+    InvalidWheelFilename,
+    canonicalize_name,
+    parse_sdist_filename,
+    parse_wheel_filename,
+)
 from packaging.version import InvalidVersion, Version
 from resolvelib import (
     AbstractProvider,
@@ -26,28 +30,16 @@ from resolvelib import (
 )
 from resolvelib.structs import RequirementInformation
 
-from riskoutpost.analysis.cli_python_snapshot import (
-    _MAX_DOWNLOAD,
-    _MAX_FILES,
-    _MAX_TOTAL,
-    SnapshotError,
-    _cache_path,
-    _fetch,
-    _project_file,
-    _read_cached_wheel,
-    _store_cached_wheel,
-    _wheel_metadata_entries,
-)
+from riskoutpost.analysis.project_metadata import _MAX_TOTAL, SnapshotError, _fetch, _project_file
 from riskoutpost.analysis.python_inventory import InventoryError
 from riskoutpost.analysis.python_target import PythonTarget, python_target
 from riskoutpost.domain.models import DependencyRecord, DependencyScope
 
 _MAX_REQUIREMENTS = 500
 _MAX_PROJECT_METADATA = 16 * 1024 * 1024
-_MAX_WHEEL_METADATA_ENTRIES = 10_000
 _MAX_WHEEL_METADATA_SIZE = 1024 * 1024
 _MAX_PROJECT_LOOKUPS = 512
-_MAX_WHEEL_DOWNLOADS = 1024
+_MAX_METADATA_DOWNLOADS = 1024
 _RESOLUTION_TIMEOUT = 600
 _HASH = re.compile(r"(?:^|\s)--hash(?:=|\s+)(sha256:[0-9a-fA-F]{64})(?=\s|$)")
 _ENV_MARKER = re.compile(
@@ -71,13 +63,14 @@ class _Requirement:
 
 @dataclass(frozen=True)
 class _Wheel:
-    """Identify one selected wheel and its trusted content digest."""
+    """Identify a selected distribution and its published metadata digest."""
 
     filename: str
     digest: str
     url: str | None
     yanked: bool = False
     requires_python: str | None = None
+    metadata_digest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -92,10 +85,9 @@ class _Candidate:
 
 @dataclass(frozen=True)
 class RequirementsResult:
-    """Expose the resolved inventory, artifact hashes and version assumptions."""
+    """Expose the resolved inventory and version assumptions."""
 
     dependencies: list[DependencyRecord]
-    wheels: dict[tuple[str, str], dict[str, str]]
     assumed: bool
 
 
@@ -215,31 +207,19 @@ def _parse_files(
     return roots, constraints, require_hashes, allow_prereleases, no_index, has_markers
 
 
-def _metadata(
+def _parse_metadata(
     data: bytes, candidate: _Candidate, target: PythonTarget
 ) -> tuple[list[Requirement], bool, set[str]]:
-    """Read validated wheel dependency metadata without importing or executing code."""
-    try:
-        with ZipFile(BytesIO(data)) as archive:
-            entries = archive.infolist()
-            if len(entries) > _MAX_WHEEL_METADATA_ENTRIES:
-                raise RequirementsResolutionError(
-                    f"Wheel {candidate.wheel.filename} has too many archive entries"
-                )
-            metadata_files = _wheel_metadata_entries(entries)
-            if len(metadata_files) != 1:
-                raise RequirementsResolutionError(
-                    f"Wheel {candidate.wheel.filename} has missing or ambiguous metadata"
-                )
-            if metadata_files[0].file_size > _MAX_WHEEL_METADATA_SIZE:
-                raise RequirementsResolutionError(
-                    f"Wheel {candidate.wheel.filename} has oversized metadata"
-                )
-            if metadata_files[0].flag_bits & 1:
-                raise RequirementsResolutionError("Wheel metadata is encrypted")
-            metadata = BytesParser().parsebytes(archive.read(metadata_files[0]))
-    except (BadZipFile, OSError, ValueError, NotImplementedError) as exc:
-        raise RequirementsResolutionError("Cannot read wheel distribution metadata") from exc
+    """Validate dependency metadata against the selected distribution."""
+    metadata = BytesParser().parsebytes(data)
+    if not candidate.wheel.filename.endswith(".whl") and any(
+        value.strip().casefold() in {"requires-dist", "requires-python", "provides-extra"}
+        for value in metadata.get_all("Dynamic", [])
+    ):
+        raise RequirementsResolutionError(
+            f"Dependency metadata for {candidate.wheel.filename} is dynamic "
+            "and cannot be resolved without a build"
+        )
     names = metadata.get_all("Name", [])
     versions = metadata.get_all("Version", [])
     try:
@@ -271,14 +251,12 @@ class _Provider(AbstractProvider[_Requirement, _Candidate, str]):
     def __init__(
         self,
         constraints: dict[str, list[_Requirement]],
-        wheelhouse: Path | None,
         allow_prereleases: bool,
         target: PythonTarget,
         progress: Callable[[str], None] | None,
     ) -> None:
-        """Bind constraints, optional local wheels and per-run caches."""
+        """Bind constraints, target environment and per-run caches."""
         self._constraints = constraints
-        self._wheelhouse = wheelhouse
         self._allow_prereleases = allow_prereleases
         self._target = target
         self._progress = progress
@@ -309,7 +287,7 @@ class _Provider(AbstractProvider[_Requirement, _Candidate, str]):
         return identifier
 
     def _available(self, name: str, items: list[_Requirement]) -> list[tuple[Version, _Wheel]]:
-        """Enumerate compatible wheel releases from PyPI or a supplied wheelhouse."""
+        """Enumerate compatible distributions from the public PyPI index."""
         pins = {
             Version(spec.version)
             for item in items
@@ -328,163 +306,110 @@ class _Provider(AbstractProvider[_Requirement, _Candidate, str]):
             raise RequirementsResolutionError("Requirements resolution timed out")
         if self._progress is not None:
             self._progress(f"Resolving dependency: {name}")
-        files: list[dict] = []
-        if self._wheelhouse is not None:
-            try:
-                paths = list(self._wheelhouse.glob("*.whl"))
-            except OSError as exc:
-                raise RequirementsResolutionError("Cannot read wheelhouse") from exc
-            if len(paths) > _MAX_FILES:
-                raise RequirementsResolutionError("Wheelhouse contains too many wheels")
-            for path in paths:
-                if path.is_symlink() or not path.is_file():
-                    raise RequirementsResolutionError("Wheelhouse wheels must be regular files")
-                files.append({"filename": path.name, "path": path})
-        else:
-            try:
-                url = f"https://pypi.org/pypi/{quote(name, safe='')}"
-                if exact is not None:
-                    url += f"/{quote(str(exact), safe='')}"
-                body = _fetch(f"{url}/json", _MAX_PROJECT_METADATA)
-                payload = json.loads(body)
-            except (SnapshotError, UnicodeError, ValueError, RecursionError) as exc:
-                raise RequirementsResolutionError(
-                    f"PyPI metadata unavailable for {name}: {exc}"
-                ) from exc
-            info = payload.get("info") if isinstance(payload, dict) else None
-            releases = payload.get("releases") if isinstance(payload, dict) else None
-            urls = payload.get("urls") if isinstance(payload, dict) else None
-            if (
-                not isinstance(info, dict)
-                or not isinstance(info.get("name"), str)
-                or canonicalize_name(info["name"]) != name
-            ):
-                raise RequirementsResolutionError(f"Invalid PyPI release metadata for {name}")
-            if exact is not None:
-                try:
-                    if (
-                        not isinstance(info.get("version"), str)
-                        or Version(info["version"]) != exact
-                    ):
-                        raise RequirementsResolutionError(
-                            f"Invalid PyPI release identity for {name}"
-                        )
-                except InvalidVersion as exc:
-                    raise RequirementsResolutionError(
-                        f"Invalid PyPI release identity for {name}"
-                    ) from exc
-                if not isinstance(urls, list):
-                    raise RequirementsResolutionError(f"Invalid PyPI release metadata for {name}")
-                files.extend(item for item in urls if isinstance(item, dict))
-            else:
-                if not isinstance(releases, dict):
-                    raise RequirementsResolutionError(f"Invalid PyPI release metadata for {name}")
-                for release_files in releases.values():
-                    if not isinstance(release_files, list):
-                        raise RequirementsResolutionError(
-                            f"Invalid PyPI release metadata for {name}"
-                        )
-                    files.extend(item for item in release_files if isinstance(item, dict))
+        try:
+            url = f"https://pypi.org/simple/{quote(name, safe='')}/"
+            body = _fetch(url, _MAX_PROJECT_METADATA)
+            payload = json.loads(body)
+        except (SnapshotError, UnicodeError, ValueError, RecursionError) as exc:
+            raise RequirementsResolutionError(
+                f"PyPI metadata unavailable for {name}: {exc}"
+            ) from exc
+        project = payload.get("name") if isinstance(payload, dict) else None
+        published = payload.get("files") if isinstance(payload, dict) else None
+        if (
+            not isinstance(project, str)
+            or canonicalize_name(project) != name
+            or not isinstance(published, list)
+        ):
+            raise RequirementsResolutionError(f"Invalid PyPI release metadata for {name}")
+        files = [item for item in published if isinstance(item, dict)]
         chosen: list[tuple[Version, int, _Wheel]] = []
         for item in files:
             filename = item.get("filename")
-            if not isinstance(filename, str) or not filename.endswith(".whl"):
+            if not isinstance(filename, str):
                 continue
             try:
-                package, version, _, tags = parse_wheel_filename(filename)
-            except InvalidWheelFilename:
+                if filename.endswith(".whl"):
+                    package, version, _, tags = parse_wheel_filename(filename)
+                    ranks = [self._tags[tag] for tag in tags if tag in self._tags]
+                    if not ranks:
+                        continue
+                    rank = min(ranks)
+                else:
+                    package, version = parse_sdist_filename(filename)
+                    rank = len(self._tags)
+            except (InvalidWheelFilename, InvalidSdistFilename):
                 continue
-            if package != name:
+            if package != name or (exact is not None and version != exact):
                 continue
-            ranks = [self._tags[tag] for tag in tags if tag in self._tags]
-            if not ranks:
-                continue
-            requires_python = item.get("requires_python")
+            requires_python = item.get("requires-python")
             if requires_python is not None and not isinstance(requires_python, str):
                 raise RequirementsResolutionError(f"Invalid Python requirement for {filename}")
-            if self._wheelhouse is not None:
-                path = item["path"]
-                try:
-                    with path.open("rb") as stream:
-                        data = stream.read(_MAX_DOWNLOAD + 1)
-                except OSError as exc:
-                    raise RequirementsResolutionError(
-                        f"Cannot read wheelhouse wheel {filename}"
-                    ) from exc
-                if len(data) > _MAX_DOWNLOAD:
-                    raise RequirementsResolutionError(f"Wheelhouse wheel {filename} is too large")
-                digest = hashlib.sha256(data).hexdigest()
-                wheel = _Wheel(filename, digest, None)
-                metadata = _metadata(
-                    data, _Candidate(name, version, frozenset(), wheel), self._target
-                )
-                if not metadata[1]:
-                    continue
-                self._metadata[(name, version, digest)] = metadata
-            else:
-                digests = item.get("digests")
-                remote_digest = digests.get("sha256") if isinstance(digests, dict) else None
-                download_url = item.get("url")
-                if (
-                    not isinstance(remote_digest, str)
-                    or not re.fullmatch(r"[0-9a-f]{64}", remote_digest)
-                    or not isinstance(download_url, str)
-                    or urlsplit(download_url).scheme != "https"
-                    or urlsplit(download_url).hostname != "files.pythonhosted.org"
-                ):
-                    continue
-                if not isinstance(item.get("yanked", False), bool):
-                    raise RequirementsResolutionError(f"Invalid yanked status for {filename}")
-                wheel = _Wheel(
-                    filename, remote_digest, download_url, item.get("yanked", False),
-                    requires_python,
-                )
-            rank = min(ranks)
+            digests = item.get("hashes")
+            remote_digest = digests.get("sha256") if isinstance(digests, dict) else None
+            download_url = item.get("url")
+            if (
+                not isinstance(remote_digest, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", remote_digest)
+                or not isinstance(download_url, str)
+                or urlsplit(download_url).scheme != "https"
+                or urlsplit(download_url).hostname != "files.pythonhosted.org"
+                or urlsplit(download_url).query
+                or urlsplit(download_url).fragment
+            ):
+                continue
+            yanked = item.get("yanked", False)
+            if not isinstance(yanked, (bool, str)):
+                raise RequirementsResolutionError(f"Invalid yanked status for {filename}")
+            metadata_info = item.get("core-metadata", item.get("dist-info-metadata"))
+            metadata_digest = (
+                metadata_info.get("sha256") if isinstance(metadata_info, dict) else None
+            )
+            if metadata_digest is not None and (
+                not isinstance(metadata_digest, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", metadata_digest)
+            ):
+                raise RequirementsResolutionError(f"Invalid metadata digest for {filename}")
+            wheel = _Wheel(
+                filename, remote_digest, download_url, yanked is not False,
+                requires_python, metadata_digest,
+            )
             chosen.append((version, rank, wheel))
-        chosen.sort(key=lambda item: (item[0], -item[1], item[2].filename), reverse=True)
+        # Prefer metadata-bearing artifacts only among equally ranked distributions.
+        chosen.sort(
+            key=lambda item: (
+                item[0], -item[1], item[2].metadata_digest is not None, item[2].filename
+            ),
+            reverse=True,
+        )
         result = [(version, wheel) for version, _, wheel in chosen]
         self._projects[key] = result
         return result
 
-    def identify_wheel(self, candidate: _Candidate) -> bytes:
-        """Obtain a bounded wheel and verify its selected SHA-256 digest."""
+    def identify_metadata(self, candidate: _Candidate) -> tuple[list[Requirement], bool, set[str]]:
+        """Read selected metadata without downloading an artifact from PyPI."""
         wheel = candidate.wheel
         try:
-            if self._wheelhouse is not None:
-                if self._progress is not None:
-                    self._progress(f"Reading wheel: {wheel.filename}")
-                path = self._wheelhouse / wheel.filename
-                if path.is_symlink():
-                    raise RequirementsResolutionError("Wheelhouse wheel must not be a symlink")
-                with path.open("rb") as stream:
-                    data = stream.read(_MAX_DOWNLOAD + 1)
-            else:
-                cache = _cache_path(wheel.digest)
-                cached = _read_cached_wheel(cache, wheel.digest)
-                if cached is not None:
-                    if self._progress is not None:
-                        self._progress(f"Using cached wheel: {wheel.filename}")
-                    return cached
-                if self._downloads >= _MAX_WHEEL_DOWNLOADS:
-                    raise RequirementsResolutionError("Requirements download limit exceeded")
-                if time.monotonic() >= self._deadline:
-                    raise RequirementsResolutionError("Requirements resolution timed out")
-                if wheel.url is None:
-                    raise RequirementsResolutionError("PyPI wheel URL is missing")
-                if self._progress is not None:
-                    self._progress(f"Downloading wheel: {wheel.filename}")
-                data = _fetch(wheel.url, _MAX_DOWNLOAD)
-                self._downloads += 1
-            if len(data) > _MAX_DOWNLOAD or hashlib.sha256(data).hexdigest() != wheel.digest:
+            if self._downloads >= _MAX_METADATA_DOWNLOADS:
+                raise RequirementsResolutionError("Requirements metadata download limit exceeded")
+            if time.monotonic() >= self._deadline:
+                raise RequirementsResolutionError("Requirements resolution timed out")
+            if wheel.url is None or wheel.metadata_digest is None:
                 raise RequirementsResolutionError(
-                    f"Wheel {wheel.filename} failed SHA-256 verification"
+                    f"PyPI does not provide verified metadata for {wheel.filename}"
                 )
-            if self._wheelhouse is None:
-                _store_cached_wheel(cache, data, wheel.digest)
-            return data
+            if self._progress is not None:
+                self._progress(f"Downloading dependency metadata: {wheel.filename}")
+            data = _fetch(f"{wheel.url}.metadata", _MAX_WHEEL_METADATA_SIZE)
+            self._downloads += 1
+            if hashlib.sha256(data).hexdigest() != wheel.metadata_digest:
+                raise RequirementsResolutionError(
+                    f"Metadata for {wheel.filename} failed SHA-256 verification"
+                )
+            return _parse_metadata(data, candidate, self._target)
         except (SnapshotError, OSError) as exc:
             raise RequirementsResolutionError(
-                f"Cannot obtain wheel {wheel.filename}: {exc}"
+                f"Cannot obtain metadata for {wheel.filename}: {exc}"
             ) from exc
 
     def find_matches(
@@ -539,9 +464,7 @@ class _Provider(AbstractProvider[_Requirement, _Candidate, str]):
                 if extras:
                     key = (candidate.name, candidate.version, candidate.wheel.digest)
                     if key not in self._metadata:
-                        self._metadata[key] = _metadata(
-                            self.identify_wheel(candidate), candidate, self._target
-                        )
+                        self._metadata[key] = self.identify_metadata(candidate)
                     _, compatible, provided_extras = self._metadata[key]
                     if not compatible or not extras.issubset(provided_extras):
                         continue
@@ -565,7 +488,7 @@ class _Provider(AbstractProvider[_Requirement, _Candidate, str]):
         if key not in self._metadata:
             if self._progress is not None:
                 self._progress(f"Inspecting metadata: {candidate.name} {candidate.version}")
-            self._metadata[key] = _metadata(self.identify_wheel(candidate), candidate, self._target)
+            self._metadata[key] = self.identify_metadata(candidate)
         metadata, compatible, provided_extras = self._metadata[key]
         if not compatible:
             raise RequirementsResolutionError(
@@ -594,7 +517,7 @@ class _Provider(AbstractProvider[_Requirement, _Candidate, str]):
 
 
 def resolve_requirements(
-    repository: Path, commit: str | None, manifest: str, wheelhouse: Path | None,
+    repository: Path, commit: str | None, manifest: str,
     target: PythonTarget | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> RequirementsResult:
@@ -603,9 +526,9 @@ def resolve_requirements(
     roots, constraints, require_hashes, allow_prereleases, no_index, has_markers = _parse_files(
         repository, commit, manifest, target
     )
-    if no_index and wheelhouse is None:
-        raise InventoryError("--no-index requires a local --wheelhouse")
-    provider = _Provider(constraints, wheelhouse, allow_prereleases, target, progress)
+    if no_index:
+        raise InventoryError("--no-index is unsupported; resolution requires PyPI metadata")
+    provider = _Provider(constraints, allow_prereleases, target, progress)
     try:
         result = Resolver(provider, BaseReporter()).resolve(roots, max_rounds=1000)
     except ResolutionImpossible as exc:
@@ -644,10 +567,6 @@ def resolve_requirements(
         )
         for name, candidate in sorted(result.mapping.items())
     ]
-    wheels = {
-        (name, str(candidate.version)): {candidate.wheel.filename: candidate.wheel.digest}
-        for name, candidate in result.mapping.items()
-    }
     pins: dict[str, Version] = {
         canonicalize_name(item.requirement.name): Version(spec.version)
         for item in [*roots, *(entry for group in constraints.values() for entry in group)]
@@ -659,4 +578,4 @@ def resolve_requirements(
         or provider.has_markers
         or any(pins.get(name) != candidate.version for name, candidate in result.mapping.items())
     )
-    return RequirementsResult(dependencies, wheels, assumed)
+    return RequirementsResult(dependencies, assumed)

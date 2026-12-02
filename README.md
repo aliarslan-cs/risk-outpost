@@ -3,8 +3,7 @@
 **Assess dependency risk before it reaches production.**
 
 RiskOutpost is a defensive dependency-triage project that combines vulnerability
-intelligence, repository reachability analysis, and deterministic remediation
-policy for CI and asynchronous triage.
+intelligence and deterministic policy for direct and transitive dependencies.
 
 The project is under active development. See [the proposal](docs/project-proposal.md)
 and [the architecture](docs/architecture.md) for intended behavior and scope.
@@ -31,10 +30,10 @@ The name's availability check was preliminary and is not trademark clearance.
 
 | Setting | Default | Description |
 |---|---:|---|
-| `RISKOUTPOST_EPSS_THRESHOLD` | `0.1` | Initial cohort threshold; tune per repository policy. |
-| `RISKOUTPOST_STRICT_UNKNOWN_EVIDENCE` | `false` | Block on incomplete non-reachability evidence when true; unknown reachability remains a warning. |
-| `RISKOUTPOST_MAJOR_VERSION_POLICY` | `warn` | Action for major-version changes: `warn` or `block`. |
-| `RISKOUTPOST_TEST_FAILURE_POLICY` | `block` | Action when regression tests fail: `warn` or `block`. |
+| `RISKOUTPOST_EPSS_THRESHOLD` | `0.1` | Legacy setting; does not affect the dependency gate. |
+| `RISKOUTPOST_STRICT_UNKNOWN_EVIDENCE` | `false` | Block when required evidence is incomplete; otherwise warn. |
+| `RISKOUTPOST_MAJOR_VERSION_POLICY` | `warn` | Legacy setting; does not affect the dependency gate. |
+| `RISKOUTPOST_TEST_FAILURE_POLICY` | `block` | Legacy setting; does not affect the dependency gate. |
 | `RISKOUTPOST_PROVIDER_TIMEOUT_SECONDS` | `10` | Per-request timeout, from greater than 0 through 120 seconds. |
 | `RISKOUTPOST_CACHE_TTL_SECONDS` | `3600` | Evidence cache lifetime, from 0 through 86400 seconds. |
 | `RISKOUTPOST_TEST_TIMEOUT_SECONDS` | `600` | Candidate test limit, from 1 through 3600 seconds. |
@@ -55,7 +54,7 @@ their dependency graph. Standalone manifests must use exact `==` pins; they
 cannot identify transitive dependencies. Requirements-file entries are treated
 as direct with unknown scope because that format does not encode either fact.
 The CLI additionally resolves requirements and their transitive dependencies
-using PyPI wheel metadata; see the [CLI guide](tests/README.md#requirements-files).
+using PyPI distribution metadata sidecars; see the [CLI guide](tests/README.md#requirements-files).
 The Python-specific implementation is in `riskoutpost.analysis.python_inventory`.
 
 The inventory is conservative: environment markers, requested extras, non-PyPI
@@ -65,107 +64,21 @@ dependencies. Lockfile results represent declared groups, not a particular
 installed environment; a package used by multiple scopes is assigned its most
 production-relevant scope.
 
-## Python reachability analysis
+## Dependency gate
 
-The CLI prepares a temporary snapshot of conventionally production-scoped Python
-source for PyCG analysis, excluding test, development and environment paths.
-It uses vulnerable-function locations from structured CVE records when sufficiently
-specific, or an optional reviewed project mapping. Dependency wheels must match
-SHA-256 hashes in the selected lockfile or PyPI's release metadata. Missing or
-unsupported evidence is reported as unknown. See the [CLI guide](tests/README.md#vulnerable-function-locations)
-for configuration, source handling, and limitations.
+The CLI queries OSV for each inventoried dependency. A finding with an applicable
+newer documented fix blocks; a finding without a known fix warns. No findings
+pass only when required inventory and advisory evidence is complete. Strict
+unknown-evidence policy blocks on incomplete evidence; otherwise it warns.
+Risk acceptances are recorded but do not override the decision. Proposed
+versions and optional agent recommendations cannot change the gate decision.
 
-`riskoutpost.analysis.python_call_graph.PythonCallGraphAnalyzer` implements the
-`ReachabilityAnalyzer` contract using the pinned PyCG 1.0.0 Python engine.
-Provide a `TrustedPythonSnapshot` when constructing it. A trusted launcher must
-prepare an immutable, read-only source tree containing the application source
-at the authorized commit and the exact resolved package versions. The launcher
-must verify the source and version identities, list the resolved `packages` as
-`(distribution_name, version)` pairs, declare Python `entry_points` and their
-runtime/test/development scopes, and provide reviewed `VulnerableSymbol`
-records for the advisory and package version, including mapping provenance.
-The analyzer checks the repository and commit against the snapshot binding, but
-does **not** authenticate the launcher, verify the supplied source identities,
-or derive vulnerable functions from OSV. Never allow an agent to invent or
-modify these inputs. Use an isolated, resource-limited analysis environment;
-the analyzer bounds source size, subprocess time and output but does not impose
-an operating-system memory limit.
-
-The analyzer returns an ordered, static **possible** call path to a reviewed
-vulnerable function, including its definition location. A path is not proof of
-runtime execution. If multiple declared scopes have paths, it reports one path,
-preferring runtime, then test, then development. For a negative result, the
-launcher must additionally attest complete vulnerable-location coverage using
-`complete_advisory_mappings` tuples of `(advisory_id, distribution_name, version)`.
-`not_found_in_scope` is available only for an intentionally narrow, complete
-closed-world subset: flat `.py` modules, snapshot-local imports, parameterless
-functions, and direct calls without arguments, under a clean interpreter with
-no custom import hooks. All relevant entry points must be declared. Dynamic
-imports, unresolved calls, incomplete mappings, unsupported source, failed
-analysis, and other cases that cannot establish a path or complete proof return
-`unknown`; an empty PyCG graph alone never proves absence. This is not yet
-connected to CrewAI or run orchestration.
-
-A trusted launcher can call
-`anyio.run(riskoutpost.analysis.mcp_server.serve, snapshot)` to expose only
-`analyze_python_reachability` over local stdio. Clients supply a dependency
-and advisory; they cannot override the snapshot, repository, commit, entry
-points or reviewed mappings. Stdio does not authenticate clients, so the
-launcher must authorize them. MCP arguments are limited to 64 KiB after
-serialization; the transport may buffer inputs first. Source content and
-tool results are untrusted data.
-
-`riskoutpost.crewai_tools.ScopedMCPTools` adapts initialized intelligence,
-repository and reachability MCP sessions to CrewAI tools. The trusted launcher
-must create the sessions on the supplied AnyIO blocking portal, authorize and
-verify the servers, and bind repository access and the analysis snapshot to
-the same commit. The adapter verifies the advertised tool sets, limits calls,
-input, output and time, and validates returned evidence. The transport may
-buffer a response before the size check. Repository inspection tools are
-**excluded by default**; a trusted launcher must explicitly set
-`include_repository_content=True` to expose them. An external model may
-receive exposed tool results, including repository code if those tools are
-enabled; reachability results can still contain paths and symbol names. Check
-provider retention and tracing configuration before using external services.
-The workflow requires initialized, scoped sessions supplied by a trusted
-launcher; no production launcher is included.
-
-`riskoutpost.crewai_workflow.investigate` runs dependency, reachability and risk
-investigators followed by a coordinating agent. The coordinator recommends
-`PASS`, `WARN` or `BLOCK` with a rationale and optional candidate versions.
-Its output is untrusted; separately recorded evidence shows calls that were
-available, failed, omitted or inconclusive. The host must provide additional
-required calls and apply validation and policy. `create_gemini_llm(get_settings())` configures Gemini
-without calling it; an actual investigation sends prompts and exposed tool
-results to Google. Repository inspection remains opt-in as described above.
-Disable CrewAI telemetry before starting the process if not wanted (for
-example, set `CREWAI_DISABLE_TELEMETRY=true` in the process environment);
-workflow tracing and crew sharing are disabled. The Gemini endpoint and
-real-repository coverage have not been tested.
-
-`riskoutpost.ci.evaluate_ci` validates suggested versions and applies deterministic
-policy to the tracked evidence from `CrewAICIEvidenceWorkflow`. The coordinator
-can recommend a stricter decision but cannot relax the Python policy; the result
-includes the recommendation, rationale and guardrail status. Suggested candidates
-are not accepted or applied, and invalid or unverifiable candidates cannot clear
-the gate. Conflicting caller and agent proposals are rejected. The launcher must bind
-the inventory snapshot and MCP servers to the same authorized repository and
-commit. Provider source records include each required lookup's status, original
-retrieval time, cache-hit flag and age at evaluation; a provider is unavailable
-if any required lookup is omitted, fails, is inconclusive, or is stale.
-Inventory and reachability timestamps are local observation times. A proposed
-remediation is accepted only when the caller
-attests acceptance and its version validates; validation does not apply changes.
-The `riskoutpost check` CLI evaluates a local directory, without requiring Git;
-an optional commit selects committed files instead.
-It blocks on an evidenced possible path to a vulnerable function and warns when
-reachability is unknown. Strict handling of other incomplete evidence or an
-invalid relied-on candidate can still produce `BLOCK`; see
-[tests/README.md](tests/README.md#current-limitations).
-
-The earlier `riskoutpost.analysis.python_reachability.PythonReachabilityAnalyzer`
-only scans committed repository files for heuristic import/call references; it
-retains those references but returns `unknown` for vulnerability reachability.
+Requirements resolution reads verified PyPI metadata sidecars, not wheels or
+application source. Missing or unverifiable metadata, or dynamic dependency
+metadata in a source distribution, is an error.
+Resolution uses the selected Python version and scanner platform, so its result
+may differ from a deployed environment. A documented fix does not prove that
+it is compatible or installed. See the [CLI guide](tests/README.md).
 
 ## OSV advisory intelligence
 
@@ -227,16 +140,10 @@ dependency being checked. Release existence does not guarantee installability.
 
 ## Deterministic gate policy
 
-`riskoutpost.domain.policy.evaluate_gate` evaluates validated findings and
-explicit remediation and regression facts without agent involvement. It blocks
-every reachable vulnerability, with additional reasons for KEV findings or EPSS
-scores strictly above the configured threshold, warns for verified non-reachability,
-and applies configurable actions for incomplete non-reachability evidence,
-major upgrades and failed tests. Unknown reachability remains a warning. The caller must independently
-track required sources and provide `evidence_complete`, verified fix availability,
-accepted remediation, major-version changes and regression status. An accepted
-remediation requires a validated candidate; `not_required` regression and
-false major-version flags are caller assertions, not checks performed by policy.
+`riskoutpost.domain.policy.evaluate_gate` applies the documented-fix policy
+independently of agents. Unsupported or ambiguous advisory ranges are reported
+as limitations rather than treated as confirmed fixes. See
+[architecture](docs/architecture.md) for the evidence and trust boundaries.
 
 ## Intelligence cache
 
@@ -249,11 +156,10 @@ errors propagate unchanged, are not cached, and never return expired evidence.
 CISA catalog release freshness is also checked on cache hits. Cache contents do
 not persist across processes. The intelligence MCP server reuses one cache per
 process. CI reports lookup status and cache metadata independently of agent
-explanations, requires a matching record for each package and CVE lookup, and
+explanations, requires a matching OSV record for each package, and
 rechecks age at evaluation. Entries at or beyond their TTL are
 incomplete; when caching is disabled, freshly fetched evidence has a one-hour
-maximum age within the run. KEV catalog release age is also rechecked at
-evaluation, independently of cache age.
+maximum age within the run.
 
 ## Intelligence MCP server
 

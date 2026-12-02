@@ -1,5 +1,8 @@
 # MCP and tool research for the cohort MVP
 
+> Historical research: reachability analysis has been removed. See the
+> [current architecture](./architecture.md).
+
 Research date: 2026-11-27. These are selection recommendations, not approvals or
 claims that servers have been installed, security-audited, or tested with CrewAI.
 Descriptions below are based on registry metadata and provider or maintainer

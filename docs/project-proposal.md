@@ -1,5 +1,8 @@
 # Project Proposal: RiskOutpost — Dual-Mode CVE Triage & Reachability Remediation System
 
+> Historical proposal: the current dependency-only gate supersedes the
+> reachability policy described here. See [architecture](./architecture.md).
+
 **Assess dependency risk before it reaches production.**
 
 ## Problem & Differentiation

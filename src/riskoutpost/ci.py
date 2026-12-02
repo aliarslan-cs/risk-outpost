@@ -9,21 +9,15 @@ from riskoutpost.domain.ci import (
     CIEvidence,
     CIEvidenceWorkflow,
     ProposedCandidate,
-    advisory_cves,
     source_lookup_key,
 )
 from riskoutpost.domain.models import (
     CandidateFix,
-    DecisionReason,
     DependencyRecord,
     EvidenceLookupStatus,
     EvidenceSourceState,
     EvidenceSourceStatus,
     Finding,
-    GateDecision,
-    GateStatus,
-    ReachabilityEvidence,
-    ReachabilityState,
     RiskAcceptance,
     RunMetadata,
     ValidationState,
@@ -103,7 +97,10 @@ def evaluate_ci(
                     target_version=item.target_version,
                     relies_on_candidate=True,
                 )
-    errors = dict(evidence.source_errors)
+    errors = {
+        name: error for name, error in evidence.source_errors.items()
+        if name in {"inventory", "OSV"}
+    }
     if evidence.dependencies is None:
         errors["inventory"] = "Dependency inventory was omitted or failed."
     if any(key not in lookups or lookups[key].advisories is None for key in identities):
@@ -113,7 +110,7 @@ def evaluate_ci(
     used_candidates: set[tuple[str, str, str, str]] = set()
     used_signals: set[tuple[str, str, str, str]] = set()
     required_sources = {"inventory"}
-    required_lookups: dict[str, set[str]] = {name: set() for name in ("OSV", "NVD", "EPSS", "KEV")}
+    required_lookups: dict[str, set[str]] = {"OSV": set()}
     if dependencies:
         required_sources.add("OSV")
     for dependency in dependencies:
@@ -128,45 +125,12 @@ def evaluate_ci(
         if len(set(ids)) != len(ids):
             raise CIEvaluationError("Duplicate advisories for a dependency")
         for advisory in lookup.advisories:
-            required_sources.update({"reachability", "NVD", "EPSS", "KEV"})
-            cves = advisory_cves(advisory)
-            if not cves:
-                for name in ("NVD", "EPSS", "KEV"):
-                    errors[name] = "An advisory has no CVE identifier."
-            for cve in cves:
-                for name, tool in (
-                    ("NVD", "get_nvd_cvss"),
-                    ("EPSS", "get_epss_score"),
-                    ("KEV", "get_kev_status"),
-                ):
-                    required_lookups[name].add(source_lookup_key(tool, {"cve_id": cve}))
             finding_key = (*key, advisory.advisory_id)
             signal = signals.get(finding_key)
             if signal is not None:
                 if signal.dependency != dependency:
                     raise CIEvaluationError("Signal dependency details differ from the inventory")
                 used_signals.add(finding_key)
-            reachability = signal.reachability if signal else None
-            if reachability is None or reachability.state is ReachabilityState.UNKNOWN:
-                errors["reachability"] = "One or more reachability results are incomplete."
-            if reachability is None:
-                reachability = ReachabilityEvidence(
-                    state=ReachabilityState.UNKNOWN,
-                    analysis_scope="Required workflow reachability evidence",
-                    analyzer="CI workflow",
-                    analyzer_version=analyzer_version,
-                    commit_sha=commit_sha,
-                    unknown_reason="Reachability evidence was omitted or failed",
-                )
-            if reachability.commit_sha != commit_sha:
-                raise CIEvaluationError("Reachability evidence is for a different commit")
-            for name, value in (
-                ("NVD", signal.cvss if signal else None),
-                ("EPSS", signal.epss if signal else None),
-                ("KEV", signal.kev if signal else None),
-            ):
-                if value is None:
-                    errors[name] = f"One or more {name} results are missing."
             candidate = None
             proposal = candidates.get(finding_key)
             if proposal is not None:
@@ -191,7 +155,6 @@ def evaluate_ci(
                 finding_id=":".join(finding_key),
                 dependency=dependency,
                 advisory=advisory,
-                reachability=reachability,
                 cvss=signal.cvss if signal else None,
                 epss=signal.epss if signal else None,
                 kev=signal.kev if signal else None,
@@ -220,10 +183,9 @@ def evaluate_ci(
         raise CIEvaluationError("Signals do not match inventoried advisories")
     if set(candidates) - used_candidates:
         raise CIEvaluationError("Proposed candidate does not match an observed advisory")
-    required_sources.update(evidence.source_lookups)
     evaluated_lookups: dict[str, list[EvidenceLookupStatus]] = {}
     evaluated_at = datetime.now(UTC)
-    for name in required_sources & {"OSV", "NVD", "EPSS", "KEV"}:
+    for name in required_sources & {"OSV"}:
         lookups_for_source = evidence.source_lookups.get(name, [])
         if not lookups_for_source:
             errors[name] = "Required per-lookup cache evidence is missing."
@@ -258,7 +220,6 @@ def evaluate_ci(
                     elapsed < 0
                     or metadata.retrieved_at > lookup_status.observed_at
                     or age >= max_age
-                    or (name == "KEV" and metadata.provider_expires_at is None)
                     or (
                         metadata.provider_expires_at is not None
                         and evaluated_at > metadata.provider_expires_at
@@ -309,30 +270,10 @@ def evaluate_ci(
         parameters,
         evidence_complete=not errors,
         risk_acceptances=risk_acceptances,
-        reachability_incomplete_only=bool(errors) and set(errors) == {"reachability"},
     )
     recommendation = evidence.recommendation
     if recommendation is None:
         return CIDecision(decision=guardrail)
-    severity = {GateStatus.PASS: 0, GateStatus.WARN: 1, GateStatus.BLOCK: 2}
-    decision = guardrail
-    if recommendation.status != guardrail.status:
-        raised = severity[recommendation.status] > severity[guardrail.status]
-        reason = DecisionReason(
-            code="AGENT_RECOMMENDATION" if raised else "RECOMMENDATION_OVERRIDDEN",
-            message=(
-                "The coordinator recommended a stricter decision."
-                if raised
-                else "The coordinator's recommendation was overridden by safety guardrails."
-            ),
-        )
-        decision = GateDecision.model_validate(
-            {
-                **guardrail.model_dump(),
-                "status": recommendation.status if raised else guardrail.status,
-                "reasons": [*guardrail.reasons, reason],
-            }
-        )
     return CIDecision(
-        decision=decision, recommendation=recommendation, guardrail_status=guardrail.status
+        decision=guardrail, recommendation=recommendation, guardrail_status=guardrail.status
     )

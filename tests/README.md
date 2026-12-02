@@ -48,7 +48,7 @@ a Git commit instead, provide `--commit` and the Git checkout root.
 
 ```text
 riskoutpost check <repository> [--commit SHA] [--ecosystem PyPI] [--manifest PATH]
-                  [--proposed ENTRIES] [--policy-file PATH] [--wheelhouse PATH]
+                  [--proposed ENTRIES] [--policy-file PATH]
                   [--python-version VERSION] [--json]
 ```
 
@@ -60,15 +60,13 @@ riskoutpost check <repository> [--commit SHA] [--ecosystem PyPI] [--manifest PAT
 | `--manifest` | no | Manifest to analyze. Defaults to auto-detection. |
 | `--proposed` | no | Comma-separated `ecosystem:name:advisory_id:target_version` entries. |
 | `--policy-file` | no | JSON or YAML mapping of policy settings; overrides environment defaults. |
-| `--wheelhouse` | no | Local directory of lockfile-matched wheels, relative to the current directory; disables PyPI wheel downloads. |
 | `--python-version` | no | Target CPython version, `MAJOR.MINOR[.PATCH]`; defaults to the scanner interpreter. |
 | `--json` | no | Emit JSON instead of human-readable text. |
 
-`check` runs the same CI evaluation as the composite action. It reads the manifest
-from the project directory, queries OSV, NVD, EPSS, and KEV through the local cache
-(network access is needed on a cache miss), and applies the gate policy. It also
-requests public CVE records for structured function locations, and may download
-locked wheels from PyPI for static analysis.
+`check` runs the same CI evaluation as the composite action. It resolves
+requirements using PyPI metadata and queries OSV for each dependency. It does
+not download wheels or scan application source. Provider and inventory failures
+are explicit; incomplete evidence cannot produce a clean pass.
 Progress is written to standard error; the report, including `--json` output, is
 written separately to standard output.
 
@@ -106,15 +104,14 @@ If the `riskoutpost` command is not found, activate the virtual environment or r
 
 ### Current limitations
 
-- **Reachability may be inconclusive.** PyCG reports possible static paths, not proof
-  that code actually executes. Missing mappings or verified sources, dynamic code,
-  unsupported analysis and unsuccessful graph construction produce unknown
-  reachability and a warning. Other incomplete evidence blocks when
-  `strict_unknown_evidence: true`; invalid relied-on candidates can also block.
+- **A documented fix is not verified installation compatibility.** Review the
+  advisory and test the upgrade. Unsupported or ambiguous version ranges warn.
+- **Incomplete evidence warns by default.** Set `strict_unknown_evidence: true`
+  to block instead.
 - **Local files are not an immutable snapshot.** Without `--commit`, keep the project
   unchanged during evaluation. The report's `commit_sha` is `null`.
 - **`--proposed` does not accept or apply a fix.** The proposed version is validated
-  and treated as relied upon; acceptance requires a separate human decision.
+  but cannot change the gate decision or apply an upgrade.
 - **Do not use the result as a security gate yet.** Treat `WARN` as "needs review",
   not as a pass.
 
@@ -124,96 +121,31 @@ The CLI resolves `requirements.txt` from PyPI, including transitive dependencies
 version ranges, extras, environment markers, `-r` includes and `-c` constraints.
 An explicit `--manifest` can select another `.txt` or `.in` requirements file.
 Includes must stay inside the project; commit mode reads them from that commit.
-SHA-256 `--hash` options and `--require-hashes` are enforced. The public PyPI
-`--index-url`, `--pre`, and `--no-index` are supported; `--no-index` requires
-`--wheelhouse`. Direct URLs, editable or VCS dependencies and custom indexes
-are rejected explicitly rather than silently ignored.
+SHA-256 `--hash` options and `--require-hashes` are compared against the
+selected distribution hashes advertised by PyPI; no artifact is downloaded or
+verified. The public PyPI `--index-url` and `--pre` are supported. `--no-index`
+and local wheelhouses are unsupported. Direct URLs, editable or VCS dependencies
+and custom indexes are rejected explicitly rather than silently ignored.
 
 Resolution defaults to the scanner's Python version. `--python-version` selects
 another CPython version without installing it; specify the patch version because
 omitting it assumes `.0`. Resolution still uses the scanner's operating system,
 architecture and compatible platform tags. Run on the target platform (for
 example in a Linux container for a Linux deployment). It does not inspect or
-install the deployment environment. The installed scanner's parser still limits
-which Python syntax PyCG can analyze; unsupported code remains unknown.
-Unpinned versions, unpinned
+install the deployment environment. Unpinned versions, unpinned
 transitive dependencies, and environment markers can resolve differently in a
 deployment. The report marks inventory incomplete and warns when these
 assumptions apply; strict policy may block on incomplete inventory.
 
-### Vulnerable function locations
+### Metadata and network limits
 
-The CLI looks for Python function names in published structured CVE records. It
-only accepts a fully qualified routine explicitly tied to the same PyPI package
-and exact affected version. Many CVEs do not provide this level of detail.
-When needed, add an optional `.riskoutpost.yml` to the project root:
-
-```yaml
-vulnerable_functions:
-  - advisory: CVE-2025-1234
-    package: example
-    version: "1.0"
-    function: example.module.vulnerable_function
-    provenance: "Reviewed the upstream advisory and affected source"
-```
-
-Use the OSV advisory ID or one of its aliases, the exact dependency version,
-the fully qualified Python function, and a review reference. Entries are validated;
-invalid files fail the check. Automatic and reviewed locations can both contribute
-positive evidence. A mapping does not attest that every vulnerable function is
-known, so an absent path remains unknown. In commit mode this file is read from
-the selected commit, not the working tree. Protect it with security-owner review;
-untrusted changes can affect gate decisions.
-
-The CLI scans conventionally production-scoped Python files and considers their
-functions as possible starting points, including functions that are never called.
-A discovered path can therefore block even if the application never executes it.
-Conventional test paths and filenames, development paths (`scripts`, `tools`,
-`examples`, `docs`, `benchmarks`, and `dev`/`development`), Git metadata,
-virtual environments, caches, `build`, and `dist` are excluded. These are naming
-heuristics: excluded paths can contain production code, so review the scope before
-relying on a result. Dependency inventory still includes declared test or dev
-dependencies when the manifest does not distinguish them from production.
-Analysis is bounded and does not execute project code.
-
-For each advisory, `library_usage` separately reports possible direct and
-transitive call paths to verified Python source in the affected package, even
-when no vulnerable-function mapping is available. These paths are evidence of possible
-library usage, **not** that the vulnerable routine was reached; the vulnerability stays
-unknown without a mapping. `observed` paths are possible static paths, not proof of
-execution. An `unknown` usage result, missing paths, unresolved calls, unavailable
-dependency sources and analysis limits never establish that the package is unused.
-Usage analysis bounds PyCG's value sets and reports unparseable snapshot files;
-unimported templates do not prevent partial usage evidence from other files.
-Direct import references remain in `call_sites` for unknown vulnerability results.
-Conventional `src` layouts are additionally assumed to put `src` on the import path;
-colliding project paths cause an explicit unknown rather than being overwritten.
-Source in native extensions and packages exceeding snapshot limits remains unknown.
-
-For dependency source, `uv.lock` or `poetry.lock` must contain a SHA-256 hash
-for one compatible wheel per analyzed package. Requirements-file scans instead
-verify downloaded wheels against PyPI's SHA-256 metadata, and enforce any hashes
-specified in the requirements. A supplied wheelhouse uses the selected local
-wheel and enforces any declared hashes. Native extensions, source-only packages,
-unsafe archives and unsupported source yield errors or unknown reachability.
-Reading wheel metadata has separate limits from extracting source, so a large
-wheel can resolve successfully while its source remains unavailable for analysis.
-Wheel downloads and wheelhouse files are limited to 64 MiB each.
-The selected wheel is compatible with the target Python and scanner platform; neither
-PyPI metadata nor a lockfile hash proves which artifact a deployment installed.
-Non-PyPI package sources are not yet supported.
-
-Downloaded wheels are cached across runs under
-`%LOCALAPPDATA%\RiskOutpost\wheels` on Windows, or
-`${XDG_CACHE_HOME:-~/.cache}/riskoutpost/wheels` elsewhere. Each cached wheel is
-verified against the selected lockfile SHA-256 before reuse. A corrupted cache
-entry produces a warning naming the file; remove that file to download it again.
-There is no automatic eviction, so the cache can be cleared when needed.
-Extracted Python source lives in temporary directories removed after the run.
-Supply `--wheelhouse PATH` to use your own locked wheels instead of the cache
-and PyPI downloads. This option does not disable intelligence-provider requests.
-Project source is not uploaded; package names and versions are sent to PyPI
-on a cache miss, and public CVE identifiers are sent to the CVE API.
+PyPI Simple JSON supplies distribution URLs, hashes and metadata digests. The
+resolver downloads and SHA-256 verifies metadata sidecars, not distributions.
+Missing, unverifiable or oversized metadata produces an error; it never assumes
+the package has no dependencies. Source distributions are supported only when
+suitable static sidecar metadata is available. Package names are sent
+to PyPI and package names, ecosystems and versions to OSV. Project source is
+not uploaded. The OSV cache is process-local and does not persist across runs.
 
 ### Accepting an individual risk
 
@@ -230,9 +162,8 @@ Copy the exact `finding_id` from the JSON report. Each entry requires a nonempty
 reason and an ISO date. The date remains valid through that UTC calendar day;
 expired, malformed, missing, or duplicate entries fail the check. The matching
 finding stays in the report, along with `accepted_risks`, its reason and expiry.
-The acceptance downgrades that finding's vulnerability decision to WARN; it does
-not suppress other findings, invalid candidate fixes, provider errors, or strict
-global incomplete-evidence failures. Unmatched entries have no effect.
+The acceptance does not downgrade or suppress a vulnerability decision or
+incomplete-evidence failures. Unmatched entries have no effect.
 
 In commit mode `.riskignore` is read from the selected commit; otherwise it is read
 from the project directory. Protect `.riskignore` using branch rules and required
@@ -251,7 +182,7 @@ Run one file or a subset of tests:
 
 ```powershell
 python -m pytest tests\test_cli.py
-python -m pytest tests\test_policy.py -k reachable
+python -m pytest tests\test_policy.py
 python -m pytest -x -q
 ```
 
@@ -267,7 +198,7 @@ Test files by area:
 | CI gate evaluation | `test_ci.py` |
 | GitHub composite action | `test_github_actions.py` |
 | Dependency inventory | `test_inventory.py` |
-| Reachability | `test_python_call_graph.py`, `test_python_reachability.py` |
+| Requirements resolution | `test_requirements_resolution.py` |
 | Intelligence providers | `test_osv.py`, `test_nvd.py`, `test_epss.py`, `test_kev.py`, `test_pypi_registry.py`, `test_intelligence_cache.py`, `test_intelligence_mcp.py` |
 | Version validation and policy | `test_python_version_validation.py`, `test_policy.py`, `test_domain_models.py` |
 | CrewAI and repository MCP | `test_crewai_workflow.py`, `test_crewai_tools.py`, `test_repository_mcp.py` |

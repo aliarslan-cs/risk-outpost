@@ -4,19 +4,20 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
 
+from packaging.version import InvalidVersion, Version
 from pydantic import Field
 
+from riskoutpost.analysis.python_version_validation import _range_state
 from riskoutpost.domain.models import (
+    AdvisoryRange,
     DecisionReason,
     DomainModel,
     EvidenceSourceState,
     Finding,
     GateDecision,
     GateStatus,
-    ReachabilityState,
     RiskAcceptance,
     RunMetadata,
-    ValidationState,
 )
 from riskoutpost.settings import PolicyAction
 
@@ -57,7 +58,6 @@ def evaluate_gate(
     *,
     evidence_complete: bool,
     risk_acceptances: Sequence[RiskAcceptance] = (),
-    reachability_incomplete_only: bool = False,
 ) -> GateDecision:
     """Evaluate validated facts; callers must track required evidence independently."""
     status = GateStatus.PASS
@@ -72,32 +72,19 @@ def evaluate_gate(
     complete = evidence_complete and all(
         source.state is EvidenceSourceState.AVAILABLE for source in run.evidence_sources
     )
-    if reachability_incomplete_only and any(
-        source.provider != "reachability" and source.state is not EvidenceSourceState.AVAILABLE
-        for source in run.evidence_sources
-    ):
-        raise ValueError("Non-reachability evidence is also incomplete")
 
     def report(code: str, message: str, action: GateStatus) -> None:
+        """Record a reason without allowing acceptances to weaken the policy."""
         nonlocal status
-        # Exceptions only downgrade finding-specific vulnerability decisions, not failures.
-        if active_acceptance and code in {
-            "REACHABLE_VULNERABILITY",
-            "REACHABLE_KEV",
-            "REACHABLE_HIGH_EPSS",
-            "REACHABLE_FIX_AVAILABLE",
-            "REACHABILITY_UNKNOWN",
-            "NOT_REACHABLE_IN_SCOPE",
-        }:
-            action = GateStatus.WARN
+        if active_acceptance and code in {"FIX_AVAILABLE", "NO_KNOWN_FIX"}:
             if active_acceptance not in accepted:
                 accepted.append(active_acceptance)
                 reasons.append(
                     DecisionReason(
-                        code="RISK_ACCEPTED",
+                        code="RISK_ACCEPTANCE_RECORDED",
                         message=(
-                            f"{active_acceptance.finding_id}: accepted until "
-                            f"{active_acceptance.expires.isoformat()}: {active_acceptance.reason}"
+                            f"{active_acceptance.finding_id}: recorded acceptance does not "
+                            "override the dependency vulnerability policy."
                         ),
                     )
                 )
@@ -106,6 +93,7 @@ def evaluate_gate(
             status = action
 
     def unknown(code: str, message: str) -> None:
+        """Apply the configured action for incomplete evidence."""
         nonlocal complete
         complete = False
         report(
@@ -115,112 +103,37 @@ def evaluate_gate(
         )
 
     if not complete:
-        if reachability_incomplete_only:
-            report(
-                "EVIDENCE_INCOMPLETE",
-                "Reachability evidence is incomplete or unavailable.",
-                GateStatus.WARN,
-            )
-        else:
-            inventory_error = next(
-                (
-                    source.error for source in run.evidence_sources
-                    if source.provider == "inventory"
-                    and source.state is EvidenceSourceState.UNAVAILABLE
-                ),
-                None,
-            )
-            message = "Required evidence is incomplete or unavailable."
-            if inventory_error:
-                message += f" Inventory: {inventory_error}"
-            unknown("EVIDENCE_INCOMPLETE", message)
+        inventory_error = next(
+            (
+                source.error for source in run.evidence_sources
+                if source.provider == "inventory"
+                and source.state is EvidenceSourceState.UNAVAILABLE
+            ),
+            None,
+        )
+        message = "Required evidence is incomplete or unavailable."
+        if inventory_error:
+            message += f" Inventory: {inventory_error}"
+        unknown("EVIDENCE_INCOMPLETE", message)
 
     for item in findings:
         finding = item.finding
         active_acceptance = acceptances.get(finding.finding_id)
-        if finding.reachability.commit_sha != run.commit_sha:
-            raise ValueError("Finding reachability commit differs from run commit")
         label = finding.finding_id
-        reachability = finding.reachability.state
-        if reachability is ReachabilityState.UNKNOWN:
-            complete = False
+        fixed, limitation = documented_fixes(finding)
+        if fixed:
             report(
-                "REACHABILITY_UNKNOWN",
-                f"{label}: vulnerability detected; cannot determine reachability. "
-                f"Reason: {finding.reachability.unknown_reason}",
-                GateStatus.WARN,
-            )
-        elif reachability is ReachabilityState.NOT_FOUND_IN_SCOPE:
-            report("NOT_REACHABLE_IN_SCOPE", f"{label}: no path found in scope.", GateStatus.WARN)
-        else:
-            report(
-                "REACHABLE_VULNERABILITY",
-                f"{label}: a vulnerable location is reachable.",
+                "FIX_AVAILABLE",
+                f"{label}: vulnerability has a documented fix: {', '.join(fixed)}.",
                 GateStatus.BLOCK,
             )
-            if finding.kev is not None and finding.kev.listed:
-                report("REACHABLE_KEV", f"{label}: reachable and listed in KEV.", GateStatus.BLOCK)
-            if finding.epss is not None and finding.epss.score > parameters.epss_threshold:
-                report(
-                    "REACHABLE_HIGH_EPSS",
-                    f"{label}: reachable and above EPSS threshold.",
-                    GateStatus.BLOCK,
-                )
-            if item.verified_fix_available is None:
-                unknown("FIX_AVAILABILITY_UNKNOWN", f"{label}: fix availability is unknown.")
-            elif item.verified_fix_available and not item.remediation_accepted:
-                report(
-                    "REACHABLE_FIX_AVAILABLE",
-                    f"{label}: verified fix is not accepted.",
-                    GateStatus.BLOCK,
-                )
-        if finding.kev is None:
-            unknown("KEV_UNKNOWN", f"{label}: KEV evidence is missing.")
-        if finding.epss is None:
-            unknown("EPSS_UNKNOWN", f"{label}: EPSS evidence is missing.")
-        candidate = finding.candidate_fix
-        if item.relies_on_candidate:
-            if candidate is not None and ValidationState.INVALID in (
-                candidate.registry_status,
-                candidate.advisory_status,
-            ):
-                report(
-                    "CANDIDATE_INVALID",
-                    f"{label}: relied-on candidate is invalid.",
-                    GateStatus.BLOCK,
-                )
-            elif candidate is None or ValidationState.UNKNOWN in (
-                candidate.registry_status,
-                candidate.advisory_status,
-            ):
-                unknown("CANDIDATE_UNKNOWN", f"{label}: candidate validation is incomplete.")
-        elif candidate is not None and ValidationState.INVALID in (
-            candidate.registry_status,
-            candidate.advisory_status,
-        ):
-            report("CANDIDATE_INVALID", f"{label}: candidate is invalid.", GateStatus.WARN)
-        if item.remediation_accepted and (
-            candidate is None
-            or candidate.registry_status is not ValidationState.VALID
-            or candidate.advisory_status is not ValidationState.VALID
-        ):
-            raise ValueError("Accepted remediation requires a validated candidate")
-        if item.major_version_change:
-            action = (
-                GateStatus.BLOCK
-                if parameters.major_version_policy is PolicyAction.BLOCK
-                else GateStatus.WARN
+        else:
+            report(
+                "NO_KNOWN_FIX",
+                f"{label}: vulnerability detected; "
+                + (limitation or "no applicable fix is documented."),
+                GateStatus.WARN,
             )
-            report("MAJOR_VERSION_CHANGE", f"{label}: major version change.", action)
-        if item.regression is RegressionState.FAILED:
-            action = (
-                GateStatus.BLOCK
-                if parameters.test_failure_policy is PolicyAction.BLOCK
-                else GateStatus.WARN
-            )
-            report("REGRESSION_FAILED", f"{label}: regression tests failed.", action)
-        elif item.regression is RegressionState.UNKNOWN:
-            unknown("REGRESSION_UNKNOWN", f"{label}: regression result is unknown.")
     return GateDecision(
         status=status,
         reasons=reasons,
@@ -229,3 +142,30 @@ def evaluate_gate(
         run=run,
         evidence_complete=complete,
     )
+
+
+def documented_fixes(finding: Finding) -> tuple[list[str], str | None]:
+    """Return newer documented fixes or explain why they cannot be interpreted."""
+    if not finding.advisory.fixed_versions:
+        return [], None
+    try:
+        current = Version(finding.dependency.version)
+        affected = {Version(version) for version in finding.advisory.affected_versions}
+        candidates = sorted({Version(version) for version in finding.advisory.fixed_versions})
+        ranges = finding.advisory.affected_ranges
+        if any(not isinstance(item, AdvisoryRange) or item.type != "ECOSYSTEM" for item in ranges):
+            return [], "the advisory's version ranges cannot be interpreted."
+        result = []
+        for candidate in candidates:
+            if candidate <= current or candidate in affected:
+                continue
+            states = [
+                _range_state(item, candidate)
+                for item in ranges if isinstance(item, AdvisoryRange)
+            ]
+            if any(is_affected or not known for is_affected, _, known in states):
+                continue
+            result.append(str(candidate))
+        return result, None
+    except (InvalidVersion, ValueError):
+        return [], "the advisory's fix versions or ranges cannot be interpreted."

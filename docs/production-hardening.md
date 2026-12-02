@@ -1,5 +1,8 @@
 # Production Hardening (Deferred)
 
+> Historical planning: reachability analysis has been removed. See the
+> [current architecture](./architecture.md) for the gate's scope.
+
 ## Status and scope
 
 RiskOutpost is being built as an agentic AI cohort project. The current delivery target is a demonstrable, testable MVP, not a production service. Production deployment, scale, and operational readiness are intentionally deferred and should be planned separately before using RiskOutpost broadly or with sensitive repositories.

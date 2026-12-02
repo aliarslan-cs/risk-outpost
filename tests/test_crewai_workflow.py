@@ -14,11 +14,9 @@ from crewai.tools import BaseTool
 from openai import OpenAI
 from pydantic import PrivateAttr
 
-from riskoutpost.analysis.inventory import inventory_dependencies
-from riskoutpost.analysis.mcp_server import AnalysisInput
 from riskoutpost.crewai_tools import MCPToolError, ScopedMCPTools
 from riskoutpost.crewai_workflow import WorkflowError, create_gemini_llm, investigate
-from riskoutpost.intelligence.mcp_server import CVEInput, OSVInput, OSVResult
+from riskoutpost.intelligence.mcp_server import OSVInput, OSVResult
 from riskoutpost.settings import Settings
 
 CVE = "CVE-2021-12345"
@@ -55,7 +53,7 @@ class StagedLLM(BaseLLM):
     def call(self, *args: Any, **kwargs: Any) -> str:
         """Return synthetic specialist reports followed by a coordinator decision."""
         self._calls += 1
-        if self._calls <= 3:
+        if self._calls <= 1:
             return f"Final Answer: specialist-report-{self._calls}"
         self._last_input = str(args) + str(kwargs)
         return 'Final Answer: {"status":"BLOCK","rationale":"Combined reports","candidates":[]}'
@@ -118,14 +116,6 @@ def gateway(advisory_result: dict[str, Any]) -> ScopedMCPTools:
     mocked = Mock(spec=ScopedMCPTools)
     mocked.tools.return_value = [
         StubTool(name="query_osv", schema=OSVInput, response=advisory_result),
-        StubTool(
-            name="analyze_python_reachability",
-            schema=AnalysisInput,
-            response={"state": "unknown"},
-        ),
-        StubTool(name="get_nvd_cvss", schema=CVEInput, response={"found": True, "metrics": [1]}),
-        StubTool(name="get_epss_score", schema=CVEInput, response={}, fail=True),
-        StubTool(name="get_kev_status", schema=CVEInput, response={}),
     ]
     return mocked
 
@@ -156,7 +146,7 @@ def test_missing_calls_are_reported_independently_of_agent_explanation(
 
 
 def test_real_crew_runs_with_offline_llm(snapshot: Path, advisory_result: dict[str, Any]) -> None:
-    """Run all four CrewAI tasks using an offline model."""
+    """Run the CrewAI tasks using an offline model."""
     llm = OfflineLLM(model="fixture")
     result = investigate(
         mode="ci",
@@ -168,7 +158,7 @@ def test_real_crew_runs_with_offline_llm(snapshot: Path, advisory_result: dict[s
     assert result.explanation.explanation == "Fixture explanation"
     assert result.recommendation is not None
     assert result.recommendation.status == "WARN"
-    assert llm._calls >= 4
+    assert llm._calls >= 2
     assert all(item.status == "omitted" for item in result.evidence)
 
 
@@ -200,111 +190,7 @@ def test_real_crew_coordinator_receives_specialist_reports(
     )
     assert result.recommendation is not None
     assert result.recommendation.status == "BLOCK"
-    assert all(f"specialist-report-{n}" in llm._last_input for n in range(1, 4))
-
-
-def test_real_crew_records_calls_from_multiple_specialists(
-    snapshot: Path, advisory_result: dict[str, Any]
-) -> None:
-    """Track actual CrewAI tool invocations across separate specialist tasks."""
-    dependency = inventory_dependencies(snapshot / "requirements.txt")[0].model_dump(mode="json")
-    advisory = advisory_result["advisories"][0]
-    llm = ScriptedLLM(model="fixture")
-    llm._responses = [
-        "Thought: Inspect the inventory.\nAction: inventory_dependencies\nAction Input: {}",
-        "Thought: Query advisories.\nAction: query_osv\nAction Input: "
-        + json.dumps({"dependency": dependency}),
-        "Final Answer: Advisory found.",
-        "Thought: Investigate reachability.\nAction: analyze_python_reachability\nAction Input: "
-        + json.dumps({"dependency": dependency, "advisory": advisory}),
-        "Final Answer: Reachability is unknown.",
-        "Thought: Check exploitation.\nAction: get_kev_status\nAction Input: "
-        + json.dumps({"cve_id": CVE}),
-        "Final Answer: Intelligence is incomplete.",
-        'Final Answer: {"status":"WARN","rationale":"Incomplete evidence","candidates":[]}',
-    ]
-    result = investigate(
-        mode="ci",
-        snapshot_root=snapshot,
-        manifest="requirements.txt",
-        gateway=gateway(advisory_result),
-        llm=llm,
-    )
-    observed = {item.request.name: item.status for item in result.evidence}
-    assert observed["inventory_dependencies"] == "available"
-    assert observed["query_osv"] == "available"
-    assert observed["analyze_python_reachability"] == "inconclusive"
-    assert observed["get_kev_status"] == "available"
-    assert observed["get_epss_score"] == "omitted"
-
-
-def test_required_vulnerability_evidence_includes_failures_and_omissions(
-    snapshot: Path, advisory_result: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Track failed and omitted calls across specialized agents."""
-
-    def fake_kickoff(self: Crew) -> CrewOutput:
-        """Exercise tools shared by the specialized agents."""
-        tools = {tool.name: tool for agent in self.agents for tool in (agent.tools or [])}
-        inventory = json.loads(tools["inventory_dependencies"].run())
-        dependency = inventory["dependencies"][0]
-        advisory = json.loads(tools["query_osv"].run(dependency=dependency))["advisories"][0]
-        tools["analyze_python_reachability"].run(dependency=dependency, advisory=advisory)
-        with pytest.raises(MCPToolError):
-            tools["get_epss_score"].run(cve_id=CVE)
-        return CrewOutput(
-            raw='{"status":"WARN","rationale":"Evidence is incomplete","candidates":[]}'
-        )
-
-    monkeypatch.setattr(Crew, "kickoff", fake_kickoff)
-    result = investigate(
-        mode="ci",
-        snapshot_root=snapshot,
-        manifest="requirements.txt",
-        gateway=gateway(advisory_result),
-        llm=OfflineLLM(model="fixture"),
-    )
-    assert {item.request.name: item.status for item in result.evidence} == {
-        "inventory_dependencies": "available",
-        "query_osv": "available",
-        "analyze_python_reachability": "inconclusive",
-        "get_nvd_cvss": "omitted",
-        "get_epss_score": "failed",
-        "get_kev_status": "omitted",
-    }
-    assert next(item for item in result.evidence if item.status == "failed").error
-
-
-def test_missing_cve_mapping_is_reported(
-    snapshot: Path, advisory_result: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Report unresolvable intelligence requirements."""
-    advisory_result["advisories"][0]["aliases"] = []
-
-    def fake_kickoff(self: Crew) -> CrewOutput:
-        """Record an advisory with no CVE alias."""
-        tools = {tool.name: tool for agent in self.agents for tool in (agent.tools or [])}
-        dependency = json.loads(tools["inventory_dependencies"].run())["dependencies"][0]
-        tools["query_osv"].run(dependency=dependency)
-        return CrewOutput(raw='{"status":"WARN","rationale":"No CVE alias","candidates":[]}')
-
-    monkeypatch.setattr(Crew, "kickoff", fake_kickoff)
-    result = investigate(
-        mode="triage",
-        snapshot_root=snapshot,
-        manifest="requirements.txt",
-        gateway=gateway(advisory_result),
-        llm=OfflineLLM(model="fixture"),
-    )
-    assert result.limitations == ["TEST-1: no CVE identifier for intelligence"]
-    assert (
-        next(
-            item.status
-            for item in result.evidence
-            if item.request.name == "analyze_python_reachability"
-        )
-        == "omitted"
-    )
+    assert "specialist-report-1" in llm._last_input
 
 
 def test_invalid_coordinator_recommendation_is_rejected(

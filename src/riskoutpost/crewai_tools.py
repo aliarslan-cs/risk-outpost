@@ -13,8 +13,7 @@ from crewai.tools import BaseTool
 from mcp import ClientSession, McpError
 from pydantic import BaseModel, PrivateAttr, ValidationError
 
-from riskoutpost.analysis.mcp_server import AnalysisInput
-from riskoutpost.domain.models import CacheMetadata, ReachabilityEvidence
+from riskoutpost.domain.models import CacheMetadata
 from riskoutpost.intelligence.epss import EPSSResult
 from riskoutpost.intelligence.kev import KEVResult
 from riskoutpost.intelligence.mcp_server import CVEInput, OSVInput, OSVResult
@@ -55,9 +54,6 @@ _TOOLS = {
     "get_remote_commit": _ToolSpec(
         "repository", EmptyInput, GitHubResponse, "Inspect the scoped remote commit."
     ),
-    "analyze_python_reachability": _ToolSpec(
-        "analysis", AnalysisInput, ReachabilityEvidence, "Analyze a reviewed vulnerable symbol."
-    ),
 }
 
 
@@ -65,7 +61,7 @@ class ScopedMCPTools:
     """Bind approved sessions and a single shared call budget to one trusted run.
 
     The launcher owns the portal and initialized sessions, and must verify and
-    bind the repository and analysis servers to the same authorized commit.
+    bind the repository server to the authorized commit.
     """
 
     def __init__(
@@ -74,7 +70,6 @@ class ScopedMCPTools:
         *,
         intelligence: ClientSession,
         repository: ClientSession,
-        analysis: ClientSession,
         commit_sha: str,
         max_calls: int = 100,
         timeout_seconds: float = 30,
@@ -88,7 +83,6 @@ class ScopedMCPTools:
         self._sessions = {
             "intelligence": intelligence,
             "repository": repository,
-            "analysis": analysis,
         }
         self._commit_sha = commit_sha
         self._include_repository_content = include_repository_content
@@ -195,9 +189,8 @@ class ScopedMCPTools:
             value = spec.output.model_validate(result.structuredContent)
         except ValidationError as exc:
             raise MCPToolError("MCP tool returned invalid evidence") from exc
-        if isinstance(value, (RepositoryFile, RepositoryDirectory, ReachabilityEvidence)):
-            commit = value.commit_sha if isinstance(value, ReachabilityEvidence) else value.commit
-            if commit != self._commit_sha:
+        if isinstance(value, (RepositoryFile, RepositoryDirectory)):
+            if value.commit != self._commit_sha:
                 raise MCPToolError("MCP evidence differs from the authorized commit")
         if isinstance(value, (NVDResult, EPSSResult, KEVResult)):
             if value.cve_id != arguments["cve_id"]:
