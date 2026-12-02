@@ -55,15 +55,17 @@ class VulnerableSymbol:
 
 @dataclass(frozen=True)
 class TrustedPythonSnapshot:
-    """Bind preverified source and reviewed mappings to one repository commit."""
+    """Bind preverified source and reviewed mappings to a repository snapshot."""
 
     repository: Path
-    commit_sha: str
+    commit_sha: str | None
     source_root: Path
     entry_points: tuple[PythonEntryPoint, ...]
     packages: tuple[tuple[str, str], ...]
     vulnerable_symbols: tuple[VulnerableSymbol, ...]
     complete_advisory_mappings: tuple[tuple[str, str, str], ...] = ()
+    project_wide: bool = False
+    package_files: tuple[tuple[str, str], ...] = ()
 
 
 class _GraphValue(BaseModel):
@@ -471,22 +473,32 @@ class PythonCallGraphAnalyzer(ReachabilityAnalyzer):
     """Analyze a launcher-verified snapshot without executing its source code."""
 
     def __init__(self, snapshot: TrustedPythonSnapshot) -> None:
+        """Bind the analyzer to one trusted source snapshot."""
         self._snapshot = snapshot
 
     def analyze(
         self,
         repository: Path,
-        commit_sha: str,
+        commit_sha: str | None,
         dependency: DependencyRecord,
         advisory: AdvisoryEvidence,
     ) -> ReachabilityEvidence:
         """Return a possible call path or an explicit inconclusive result."""
-        if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit_sha):
+        if commit_sha is not None and not re.fullmatch(
+            r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit_sha
+        ):
             raise ValueError("A full lowercase commit SHA is required")
+        if commit_sha is None and not self._snapshot.project_wide:
+            raise ValueError("A commit is required for entry-point analysis")
         scope = (
-            "trusted preverified Python snapshot and declared entry points at the requested "
-            "commit; one possible static call path is reported, preferring runtime over test "
-            "and development; a path is not proof of runtime execution"
+            "verified project and dependency source snapshot; all project Python files and "
+            "their functions are possible starting points; "
+            if self._snapshot.project_wide
+            else "trusted preverified Python snapshot and declared entry points at the requested "
+            "commit; "
+        ) + (
+            "one possible static call path is reported, preferring runtime over test and "
+            "development; a path is not proof of runtime execution"
         )
 
         def result(
@@ -521,20 +533,24 @@ class PythonCallGraphAnalyzer(ReachabilityAnalyzer):
             root = snapshot.source_root.resolve(strict=True)
             if not snapshot.source_root.is_absolute() or not root.is_dir():
                 raise _AnalysisError("Snapshot source root must be an absolute directory")
-            actual_root = Path(
-                os.fsdecode(
-                    _git(repository, "rev-parse", "--show-toplevel", limit=4096).rstrip(b"\r\n")
+            if commit_sha is not None:
+                actual_root = Path(
+                    os.fsdecode(
+                        _git(repository, "rev-parse", "--show-toplevel", limit=4096).rstrip(
+                            b"\r\n"
+                        )
+                    )
                 )
-            )
-            if actual_root.resolve(strict=True) != repository.resolve(strict=True):
-                raise _AnalysisError("Repository path must be the Git checkout root")
-            actual_commit = _git(
-                repository, "rev-parse", "--verify", f"{commit_sha}^{{commit}}", limit=128
-            )
-            if actual_commit.strip() != commit_sha.encode("ascii"):
-                raise _AnalysisError("Requested commit is not available")
-            if not snapshot.entry_points or len(snapshot.entry_points) > 32:
-                raise _AnalysisError("Snapshot must specify between 1 and 32 entry points")
+                if actual_root.resolve(strict=True) != repository.resolve(strict=True):
+                    raise _AnalysisError("Repository path must be the Git checkout root")
+                actual_commit = _git(
+                    repository, "rev-parse", "--verify", f"{commit_sha}^{{commit}}", limit=128
+                )
+                if actual_commit.strip() != commit_sha.encode("ascii"):
+                    raise _AnalysisError("Requested commit is not available")
+            maximum_entries = _MAX_FILES if snapshot.project_wide else 32
+            if not snapshot.entry_points or len(snapshot.entry_points) > maximum_entries:
+                raise _AnalysisError("Snapshot has no entry points or exceeds the file limit")
             if len(snapshot.packages) > _MAX_FILES or len(snapshot.vulnerable_symbols) > _MAX_FILES:
                 raise _AnalysisError("Snapshot metadata exceeds the size limit")
             package = canonicalize_name(dependency.name)
@@ -564,7 +580,8 @@ class PythonCallGraphAnalyzer(ReachabilityAnalyzer):
             ):
                 raise _AnalysisError("No valid reviewed vulnerable symbol mapping is available")
             targets = {target.symbol for target in reviewed}
-            scope += "; reviewed targets: " + ", ".join(
+            target_label = "vulnerable targets" if snapshot.project_wide else "reviewed targets"
+            scope += f"; {target_label}: " + ", ".join(
                 f"{target.symbol} ({target.provenance})" for target in reviewed
             )
             _validate_snapshot_sources(root)
@@ -575,7 +592,14 @@ class PythonCallGraphAnalyzer(ReachabilityAnalyzer):
                 DependencyScope.TEST: 1,
                 DependencyScope.DEVELOPMENT: 2,
             }
-            for entry in snapshot.entry_points:
+            failures: list[str] = []
+            deadline = time.monotonic() + 120
+            for entry in sorted(
+                snapshot.entry_points, key=lambda item: priorities.get(item.scope, 3)
+            ):
+                if snapshot.project_wide and time.monotonic() >= deadline:
+                    failures.append("Project-wide analysis time limit exceeded")
+                    break
                 if entry.scope not in priorities:
                     raise _AnalysisError(
                         "Entry point requires an explicit runtime, test or dev scope"
@@ -583,24 +607,64 @@ class PythonCallGraphAnalyzer(ReachabilityAnalyzer):
                 if not entry.path.endswith(".py"):
                     raise _AnalysisError("Entry point must be a Python source file")
                 _safe_path(root, entry.path)
-                graph = _run_pycg(root, entry.path)
-                entry_module = _validated_graph(root, entry.path, graph)
-                found = _find_path(graph, entry_module, targets, entry.scope)
+                try:
+                    graph = _run_pycg(root, entry.path)
+                    entry_module = _validated_graph(root, entry.path, graph)
+                    eligible = targets
+                    if snapshot.project_wide:
+                        owned = {
+                            path for name, path in snapshot.package_files
+                            if canonicalize_name(name) == package
+                        }
+                        eligible = {
+                            symbol for symbol in targets
+                            if symbol in graph.definitions
+                            and graph.modules[graph.definitions[symbol].module].file in owned
+                        }
+                        starts = [
+                            name for name, definition in graph.definitions.items()
+                            if definition.module == entry_module
+                        ]
+                    else:
+                        starts = [entry_module]
+                    found = next(
+                        (
+                            path for start in starts
+                            if (path := _find_path(graph, start, eligible, entry.scope))
+                            is not None
+                        ),
+                        None,
+                    )
+                except _AnalysisError as exc:
+                    if not snapshot.project_wide:
+                        raise
+                    failures.append(str(exc))
+                    continue
                 if found is not None and priorities[entry.scope] < best_priority:
                     paths = found
                     best_priority = priorities[entry.scope]
+                    if snapshot.project_wide and best_priority == 0:
+                        break
             scope += "; entry points: " + ", ".join(
                 f"{entry.path} ({entry.scope})" for entry in snapshot.entry_points
             )
             if paths:
+                if snapshot.project_wide:
+                    scope += "; all project functions are considered possible starting points"
                 return result(ReachabilityState.REACHABLE, sites=paths)
+            if failures:
+                raise _AnalysisError(f"Project file analysis incomplete: {failures[0]}")
             mapping_complete = any(
                 advisory_id == advisory.advisory_id
                 and canonicalize_name(name) == package
                 and version == dependency.version
                 for advisory_id, name, version in snapshot.complete_advisory_mappings
             )
-            if mapping_complete and _complete_simple_analysis(root, snapshot.entry_points, targets):
+            if (
+                not snapshot.project_wide
+                and mapping_complete
+                and _complete_simple_analysis(root, snapshot.entry_points, targets)
+            ):
                 scope += (
                     "; complete reviewed target mapping; closed, flat, straight-line Python "
                     "subset with snapshot-local imports and a clean interpreter"

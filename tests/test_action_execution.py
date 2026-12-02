@@ -73,6 +73,8 @@ def test_action_preserves_cli_result_and_literal_directory(
         "RO_ECOSYSTEM": "PyPI",
         "RO_MANIFEST": "",
         "RO_POLICY": "",
+        "RO_WHEELHOUSE": "./wheels with spaces;$(echo injected)",
+        "RO_PYTHON_VERSION": "3.8.12",
         "RO_PROPOSED": "",
         "RO_JSON_OUTPUT": "true",
     }
@@ -81,6 +83,10 @@ def test_action_preserves_cli_result_and_literal_directory(
     )
     assert result.returncode == 0, result.stderr
     assert directory in argument_log.read_text(encoding="utf-8").splitlines()
+    assert env["RO_WHEELHOUSE"] in argument_log.read_text(encoding="utf-8").splitlines()
+    assert ["--python-version", "3.8.12"] == argument_log.read_text(
+        encoding="utf-8"
+    ).splitlines()[-2:]
     outputs = output.read_text(encoding="utf-8")
     assert f"status={status}\n" in outputs
     assert f"exit_code={code}\n" in outputs

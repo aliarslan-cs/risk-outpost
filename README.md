@@ -32,7 +32,7 @@ The name's availability check was preliminary and is not trademark clearance.
 | Setting | Default | Description |
 |---|---:|---|
 | `RISKOUTPOST_EPSS_THRESHOLD` | `0.1` | Initial cohort threshold; tune per repository policy. |
-| `RISKOUTPOST_STRICT_UNKNOWN_EVIDENCE` | `false` | Warn on unknown evidence by default; set true for strict handling. |
+| `RISKOUTPOST_STRICT_UNKNOWN_EVIDENCE` | `false` | Block on incomplete non-reachability evidence when true; unknown reachability remains a warning. |
 | `RISKOUTPOST_MAJOR_VERSION_POLICY` | `warn` | Action for major-version changes: `warn` or `block`. |
 | `RISKOUTPOST_TEST_FAILURE_POLICY` | `block` | Action when regression tests fail: `warn` or `block`. |
 | `RISKOUTPOST_PROVIDER_TIMEOUT_SECONDS` | `10` | Per-request timeout, from greater than 0 through 120 seconds. |
@@ -54,6 +54,8 @@ use the adjacent `pyproject.toml` to identify direct dependencies and traverse
 their dependency graph. Standalone manifests must use exact `==` pins; they
 cannot identify transitive dependencies. Requirements-file entries are treated
 as direct with unknown scope because that format does not encode either fact.
+The CLI additionally resolves requirements and their transitive dependencies
+using PyPI wheel metadata; see the [CLI guide](tests/README.md#requirements-files).
 The Python-specific implementation is in `riskoutpost.analysis.python_inventory`.
 
 The inventory is conservative: environment markers, requested extras, non-PyPI
@@ -64,6 +66,14 @@ installed environment; a package used by multiple scopes is assigned its most
 production-relevant scope.
 
 ## Python reachability analysis
+
+The CLI prepares a temporary snapshot of conventionally production-scoped Python
+source for PyCG analysis, excluding test, development and environment paths.
+It uses vulnerable-function locations from structured CVE records when sufficiently
+specific, or an optional reviewed project mapping. Dependency wheels must match
+SHA-256 hashes in the selected lockfile or PyPI's release metadata. Missing or
+unsupported evidence is reported as unknown. See the [CLI guide](tests/README.md#vulnerable-function-locations)
+for configuration, source handling, and limitations.
 
 `riskoutpost.analysis.python_call_graph.PythonCallGraphAnalyzer` implements the
 `ReachabilityAnalyzer` contract using the pinned PyCG 1.0.0 Python engine.
@@ -148,9 +158,9 @@ remediation is accepted only when the caller
 attests acceptance and its version validates; validation does not apply changes.
 The `riskoutpost check` CLI evaluates a local directory, without requiring Git;
 an optional commit selects committed files instead.
-Its heuristic reachability scanner reports unknown; strict unknown-evidence policy
-or an invalid relied-on candidate can still produce `BLOCK`. The call-graph
-analyzer is not yet connected to `check`; see
+It blocks on an evidenced possible path to a vulnerable function and warns when
+reachability is unknown. Strict handling of other incomplete evidence or an
+invalid relied-on candidate can still produce `BLOCK`; see
 [tests/README.md](tests/README.md#current-limitations).
 
 The earlier `riskoutpost.analysis.python_reachability.PythonReachabilityAnalyzer`
@@ -219,9 +229,10 @@ dependency being checked. Release existence does not guarantee installability.
 
 `riskoutpost.domain.policy.evaluate_gate` evaluates validated findings and
 explicit remediation and regression facts without agent involvement. It blocks
-reachable KEV findings and EPSS scores strictly above the configured threshold,
-warns for verified non-reachability, and applies configurable actions for
-unknown evidence, major upgrades and failed tests. The caller must independently
+every reachable vulnerability, with additional reasons for KEV findings or EPSS
+scores strictly above the configured threshold, warns for verified non-reachability,
+and applies configurable actions for incomplete non-reachability evidence,
+major upgrades and failed tests. Unknown reachability remains a warning. The caller must independently
 track required sources and provide `evidence_complete`, verified fix availability,
 accepted remediation, major-version changes and regression status. An accepted
 remediation requires a validated candidate; `not_required` regression and

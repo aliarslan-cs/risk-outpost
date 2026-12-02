@@ -82,27 +82,38 @@ def test_reachable_kev_or_above_threshold_blocks(kev: bool, epss: float) -> None
 
 
 def test_threshold_and_non_reachable_cases() -> None:
+    """Any reachable vulnerability blocks, even below the EPSS threshold."""
     below = PolicyFinding(finding=finding(), verified_fix_available=False)
     safe = PolicyFinding(finding=finding(ReachabilityState.NOT_FOUND_IN_SCOPE))
-    assert evaluate_gate(RUN, [below], PARAMETERS, evidence_complete=True).status is GateStatus.PASS
+    result = evaluate_gate(RUN, [below], PARAMETERS, evidence_complete=True)
+    assert result.status is GateStatus.BLOCK
+    assert "REACHABLE_VULNERABILITY" in {reason.code for reason in result.reasons}
     assert evaluate_gate(RUN, [safe], PARAMETERS, evidence_complete=True).status is GateStatus.WARN
 
 
 @pytest.mark.parametrize("strict", [False, True])
-def test_unknown_evidence_applies_configured_policy(strict: bool) -> None:
+def test_unknown_reachability_warns_even_when_other_unknowns_are_strict(strict: bool) -> None:
+    """Unknown vulnerability reachability is a warning under either policy."""
     parameters = PARAMETERS.model_copy(update={"strict_unknown_evidence": strict})
     item = PolicyFinding(finding=finding(ReachabilityState.UNKNOWN))
     result = evaluate_gate(RUN, [item], parameters, evidence_complete=True)
-    assert result.status is (GateStatus.BLOCK if strict else GateStatus.WARN)
+    assert result.status is GateStatus.WARN
     assert not result.evidence_complete
+    message = next(
+        reason.message for reason in result.reasons if reason.code == "REACHABILITY_UNKNOWN"
+    )
+    assert "vulnerability detected" in message
+    assert "cannot determine reachability" in message
+    assert "incomplete" in message
 
 
 def test_missing_sources_and_fix_evidence_are_incomplete() -> None:
+    """Missing signals remain incomplete even when a reachable finding blocks."""
     incomplete = finding().model_copy(update={"kev": None})
     result = evaluate_gate(
         RUN, [PolicyFinding(finding=incomplete)], PARAMETERS, evidence_complete=False
     )
-    assert result.status is GateStatus.WARN
+    assert result.status is GateStatus.BLOCK
     assert not result.evidence_complete
     assert {"EVIDENCE_INCOMPLETE", "KEV_UNKNOWN", "FIX_AVAILABILITY_UNKNOWN"} <= {
         reason.code for reason in result.reasons
@@ -153,7 +164,8 @@ def test_verified_fix_blocks_without_accepted_remediation() -> None:
         )
 
 
-def test_accepted_validated_remediation_avoids_fix_only_block() -> None:
+def test_accepted_validated_remediation_does_not_hide_reachable_vulnerability() -> None:
+    """A proposal is not an applied fix and cannot clear a reachable finding."""
     candidate = CandidateFix(
         target_version="2",
         registry_status=ValidationState.VALID,
@@ -166,7 +178,10 @@ def test_accepted_validated_remediation_avoids_fix_only_block() -> None:
         verified_fix_available=True,
         remediation_accepted=True,
     )
-    assert evaluate_gate(RUN, [item], PARAMETERS, evidence_complete=True).status is GateStatus.PASS
+    result = evaluate_gate(RUN, [item], PARAMETERS, evidence_complete=True)
+    assert result.status is GateStatus.BLOCK
+    assert "REACHABLE_FIX_AVAILABLE" not in {reason.code for reason in result.reasons}
+    assert "REACHABLE_VULNERABILITY" in {reason.code for reason in result.reasons}
 
 
 def test_source_status_overrides_claimed_completeness() -> None:
@@ -190,7 +205,7 @@ def test_risk_acceptance_is_scoped_and_keeps_finding_evidence() -> None:
         reason="Temporary mitigation",
         expires=(datetime.now(UTC) + timedelta(days=1)).date(),
     )
-    one = PolicyFinding(finding=finding(kev=True), verified_fix_available=False)
+    one = PolicyFinding(finding=finding(), verified_fix_available=False)
     two = PolicyFinding(
         finding=finding(kev=True).model_copy(update={"finding_id": "two"}),
         verified_fix_available=False,
@@ -201,7 +216,7 @@ def test_risk_acceptance_is_scoped_and_keeps_finding_evidence() -> None:
     assert accepted.status is GateStatus.WARN
     assert accepted.accepted_risks == [acceptance]
     assert accepted.findings == [one.finding]
-    assert "REACHABLE_KEV" in {reason.code for reason in accepted.reasons}
+    assert "REACHABLE_VULNERABILITY" in {reason.code for reason in accepted.reasons}
     both = evaluate_gate(
         RUN, [one, two], PARAMETERS, evidence_complete=True, risk_acceptances=[acceptance]
     )

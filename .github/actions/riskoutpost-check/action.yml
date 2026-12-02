@@ -25,6 +25,12 @@ inputs:
   policy-file:
     description: 'Optional JSON or YAML policy file, relative to the workflow workspace'
     required: false
+  wheelhouse:
+    description: 'Optional local directory of locked wheels, relative to the workflow workspace'
+    required: false
+  python-version:
+    description: 'Target CPython version for dependency resolution; defaults to the scanner version'
+    required: false
   proposed-versions:
     description: 'Comma-separated ecosystem:name:advisory_id:target_version entries'
     required: false
@@ -65,6 +71,8 @@ runs:
         RO_ECOSYSTEM: ${{ inputs.ecosystem }}
         RO_MANIFEST: ${{ inputs.manifest }}
         RO_POLICY: ${{ inputs.policy-file }}
+        RO_WHEELHOUSE: ${{ inputs.wheelhouse }}
+        RO_PYTHON_VERSION: ${{ inputs.python-version }}
         RO_PROPOSED: ${{ inputs.proposed-versions }}
         RO_JSON_OUTPUT: ${{ inputs.json-output }}
       run: |
@@ -76,6 +84,8 @@ runs:
         if [ -n "$RO_COMMIT" ]; then cmd+=(--commit "$RO_COMMIT"); fi
         if [ -n "$RO_MANIFEST" ]; then cmd+=(--manifest "$RO_MANIFEST"); fi
         if [ -n "$RO_POLICY" ]; then cmd+=(--policy-file "$RO_POLICY"); fi
+        if [ -n "$RO_WHEELHOUSE" ]; then cmd+=(--wheelhouse "$RO_WHEELHOUSE"); fi
+        if [ -n "$RO_PYTHON_VERSION" ]; then cmd+=(--python-version "$RO_PYTHON_VERSION"); fi
         if [ -n "$RO_PROPOSED" ]; then cmd+=(--proposed "$RO_PROPOSED"); fi
         if "${cmd[@]}" > "$RO_REPORT"; then
           export RO_EXIT_CODE=0

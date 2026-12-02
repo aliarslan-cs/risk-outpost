@@ -5,16 +5,20 @@ import json
 import re
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TextIO
 
 import yaml  # type: ignore[import-untyped]
 
+from riskoutpost.analysis.cli_reachability import CLIReachabilityAnalyzer
 from riskoutpost.analysis.inventory import inventory_dependencies
-from riskoutpost.analysis.python_reachability import (
-    LocalPythonReachabilityAnalyzer,
-    PythonReachabilityAnalyzer,
-)
+from riskoutpost.analysis.python_target import python_target
 from riskoutpost.analysis.python_version_validation import PyPICandidateVersionValidator
+from riskoutpost.analysis.requirements_resolution import (
+    RequirementsResolutionError,
+    resolve_requirements,
+)
+from riskoutpost.analysis.vulnerable_locations import load_location_mappings
 from riskoutpost.ci import evaluate_ci
 from riskoutpost.domain.models import GateStatus
 from riskoutpost.domain.policy import PolicyParameters
@@ -27,6 +31,7 @@ from riskoutpost.local_ci import (
     build_proposed_candidates,
     inventory_at_commit,
     resolve_manifest,
+    resolve_manifest_at_commit,
 )
 from riskoutpost.riskignore import load_risk_acceptances
 from riskoutpost.settings import get_settings
@@ -111,16 +116,48 @@ def check_command(args: argparse.Namespace, output: TextIO = sys.stdout) -> int:
         output.write("error: commit must be 40 or 64 lowercase hex characters\n")
         return 2
     try:
+        wheelhouse = Path(args.wheelhouse).resolve() if args.wheelhouse else None
+        target = python_target(args.python_version)
+        if wheelhouse is not None and not wheelhouse.is_dir():
+            raise ValueError("Wheelhouse must be an existing directory")
         if args.commit:
+            selected = resolve_manifest_at_commit(repository, args.commit, args.manifest)
+        else:
+            manifest = resolve_manifest(repository, args.manifest)
+            selected = manifest.relative_to(repository).as_posix()
+        parameters = _policy_parameters(args.policy_file)
+        acceptances = load_risk_acceptances(repository, args.commit)
+        mappings = load_location_mappings(repository, args.commit)
+        proposals = _parse_proposed_versions(args.proposed)
+        source_wheels = None
+        inventory_warning = None
+        if Path(selected).suffix.casefold() in {".txt", ".in"}:
+            if args.python_version:
+                resolved = resolve_requirements(
+                    repository, args.commit, selected, wheelhouse, target
+                )
+            else:
+                resolved = resolve_requirements(repository, args.commit, selected, wheelhouse)
+            dependencies = resolved.dependencies
+            source_wheels = resolved.wheels
+            if resolved.assumed:
+                inventory_warning = (
+                    "Requirements were resolved for the scanner environment; selected versions "
+                    "may differ from the installed deployment."
+                )
+        elif args.commit:
             dependencies = inventory_at_commit(
                 repository, args.commit, args.manifest, args.ecosystem
             )
         else:
-            manifest = resolve_manifest(repository, args.manifest)
-            dependencies = inventory_dependencies(manifest, ecosystem=args.ecosystem)
-        parameters = _policy_parameters(args.policy_file)
-        acceptances = load_risk_acceptances(repository, args.commit)
-        proposals = _parse_proposed_versions(args.proposed)
+            dependencies = inventory_dependencies(repository / selected, ecosystem=args.ecosystem)
+        if args.python_version:
+            inventory_warning = (
+                f"Scan targets CPython {target.version} on the scanner's platform, "
+                "which was not verified against the installed deployment"
+                + ("; patch version 0 was assumed" if target.patch_assumed else "")
+                + "."
+            )
         candidates = (
             build_proposed_candidates(
                 dependencies,
@@ -133,24 +170,34 @@ def check_command(args: argparse.Namespace, output: TextIO = sys.stdout) -> int:
     except (ValueError, FileNotFoundError) as exc:
         output.write(f"error: {exc}\n")
         return 2
+    except RequirementsResolutionError as exc:
+        output.write(f"error: {exc}\n")
+        return 1
 
-    workflow = LocalCIEvidenceWorkflow(
-        repository=repository,
-        dependencies=dependencies,
-        cache=IntelligenceCache(),
-        analyzer=PythonReachabilityAnalyzer() if args.commit else LocalPythonReachabilityAnalyzer(),
-    )
-    decision = evaluate_ci(
-        repository=str(repository),
-        commit_sha=args.commit,
-        workflow=workflow,
-        validators={"PyPI": PyPICandidateVersionValidator(PyPIRegistry())},
-        parameters=parameters,
-        policy_version=POLICY_VERSION,
-        analyzer_version=ANALYZER_VERSION,
-        proposed=candidates,
-        risk_acceptances=acceptances,
-    )
+    with TemporaryDirectory(prefix="riskoutpost-snapshot-") as directory:
+        analyzer = CLIReachabilityAnalyzer(
+            repository, args.commit, dependencies, args.manifest, mappings, Path(directory),
+            wheelhouse, source_wheels,
+            target.tags if args.python_version else None,
+        )
+        workflow = LocalCIEvidenceWorkflow(
+            repository=repository,
+            dependencies=dependencies,
+            cache=IntelligenceCache(),
+            analyzer=analyzer,
+            inventory_warning=inventory_warning,
+        )
+        decision = evaluate_ci(
+            repository=str(repository),
+            commit_sha=args.commit,
+            workflow=workflow,
+            validators={"PyPI": PyPICandidateVersionValidator(PyPIRegistry())},
+            parameters=parameters,
+            policy_version=POLICY_VERSION,
+            analyzer_version=ANALYZER_VERSION,
+            proposed=candidates,
+            risk_acceptances=acceptances,
+        )
     result = decision.model_dump(mode="json")
     if args.json:
         output.write(json.dumps(result, indent=2) + "\n")
@@ -205,6 +252,14 @@ def create_parser() -> argparse.ArgumentParser:
         "--policy-file",
         type=str,
         help="Policy configuration file (YAML or JSON)",
+    )
+    check.add_argument(
+        "--wheelhouse",
+        help="Use locked wheels from this directory instead of downloading them from PyPI",
+    )
+    check.add_argument(
+        "--python-version",
+        help="Target CPython version (MAJOR.MINOR[.PATCH]); defaults to the scanner interpreter",
     )
     check.add_argument(
         "--json",

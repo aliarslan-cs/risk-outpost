@@ -6,6 +6,7 @@ import re
 import subprocess
 import threading
 from pathlib import Path, PurePosixPath
+from typing import Literal
 
 from riskoutpost.domain.models import (
     AdvisoryEvidence,
@@ -24,6 +25,11 @@ _MAX_TREE_OUTPUT = 8 * 1024 * 1024
 _MAX_PYTHON_FILES = 500
 _MAX_FILE_SIZE = 1024 * 1024
 _MAX_TOTAL_SOURCE = 8 * 1024 * 1024
+_IGNORED_SOURCE_DIRS = {
+    ".git", ".venv", "venv", ".env", "env", "__pycache__", ".tox", ".nox",
+    ".pytest_cache", ".mypy_cache", ".ruff_cache", ".hypothesis", ".cache",
+    "__pypackages__", "site-packages", "build", "dist",
+}
 _SCOPE = (
     "tracked lowercase .py files at the requested commit; import roots are inferred by replacing "
     "hyphens and dots in the PyPI name with underscores; test/development scope is inferred "
@@ -117,7 +123,9 @@ def _git(root: Path, *args: str, limit: int) -> bytes:
     return bytes(output)
 
 
-def _file_scope(path: str) -> DependencyScope:
+def _file_scope(
+    path: str,
+) -> Literal[DependencyScope.RUNTIME, DependencyScope.TEST, DependencyScope.DEVELOPMENT]:
     """Infer conventional test and development paths; default to runtime."""
     parsed = PurePosixPath(path)
     parts = [part.casefold() for part in parsed.parts]
@@ -136,6 +144,22 @@ def _file_scope(path: str) -> DependencyScope:
     ):
         return DependencyScope.DEVELOPMENT
     return DependencyScope.RUNTIME
+
+
+def _production_source(path: str) -> bool:
+    """Exclude conventional nonproduction files and environment directories."""
+    parts = PurePosixPath(path).parts
+    return (
+        not any(part.casefold() in _IGNORED_SOURCE_DIRS for part in parts[:-1])
+        and parts[-1].casefold() not in {"test.py", "tests.py"}
+        and not parts[-1].casefold().endswith("_tests.py")
+        and _file_scope(path) is DependencyScope.RUNTIME
+    )
+
+
+def _production_directory(name: str) -> bool:
+    """Prune directories whose contents are conventionally nonproduction."""
+    return _production_source(f"{name}/__init__.py")
 
 
 def _expression_name(node: ast.expr) -> str | None:
@@ -236,6 +260,10 @@ def _parse_file(path: str, source: bytes, import_root: str) -> tuple[list[CallSi
 class LocalPythonReachabilityAnalyzer:
     """Scan local Python files for informational dependency references."""
 
+    def __init__(self, *, production_only: bool = False) -> None:
+        """Select whether to limit references to conventional production paths."""
+        self._production_only = production_only
+
     def analyze(self, repository: Path, dependency: DependencyRecord) -> ReachabilityEvidence:
         """Return observed call sites without claiming vulnerability reachability."""
         import_root = re.sub(r"[-.]+", "_", dependency.name).casefold()
@@ -253,15 +281,23 @@ class LocalPythonReachabilityAnalyzer:
             for current, directories, files in os.walk(
                 repository, followlinks=False, onerror=walk_error
             ):
-                # Git metadata is not project source; symlinks cannot be safely scoped here.
-                directories[:] = [name for name in directories if name != ".git"]
+                # Exclude ignored trees before checking for symlinks or reading source.
+                directories[:] = [
+                    name for name in directories
+                    if name != ".git" and (
+                        not self._production_only or _production_directory(name)
+                    )
+                ]
                 if any((Path(current) / name).is_symlink() for name in directories):
                     incomplete = True
                     directories[:] = [
                         name for name in directories if not (Path(current) / name).is_symlink()
                     ]
                 for name in files:
-                    if not name.endswith(".py"):
+                    relative = (Path(current) / name).relative_to(repository).as_posix()
+                    if not name.endswith(".py") or (
+                        self._production_only and not _production_source(relative)
+                    ):
                         continue
                     count += 1
                     if count > _MAX_PYTHON_FILES:
@@ -281,9 +317,7 @@ class LocalPythonReachabilityAnalyzer:
                     if len(source) > _MAX_FILE_SIZE or total > _MAX_TOTAL_SOURCE:
                         incomplete = True
                         break
-                    found, parse_incomplete = _parse_file(
-                        path.relative_to(repository).as_posix(), source, import_root
-                    )
+                    found, parse_incomplete = _parse_file(relative, source, import_root)
                     sites.extend(found)
                     incomplete = incomplete or parse_incomplete
                 if count > _MAX_PYTHON_FILES or total > _MAX_TOTAL_SOURCE:
@@ -308,6 +342,10 @@ class LocalPythonReachabilityAnalyzer:
 
 class PythonReachabilityAnalyzer(ReachabilityAnalyzer):
     """Report positive static evidence without treating an empty scan as proof."""
+
+    def __init__(self, *, production_only: bool = False) -> None:
+        """Select whether to limit references to conventional production paths."""
+        self._production_only = production_only
 
     def analyze(
         self,
@@ -359,7 +397,9 @@ class PythonReachabilityAnalyzer(ReachabilityAnalyzer):
                 path = raw_path.decode("utf-8")
             except (UnicodeDecodeError, ValueError):
                 return self._unknown(commit_sha, "Git tree contains an unsupported entry")
-            if not path.endswith(".py"):
+            if not path.endswith(".py") or (
+                self._production_only and not _production_source(path)
+            ):
                 continue
             if mode != "100644" and mode != "100755":
                 incomplete = True

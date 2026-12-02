@@ -57,6 +57,7 @@ def evaluate_gate(
     *,
     evidence_complete: bool,
     risk_acceptances: Sequence[RiskAcceptance] = (),
+    reachability_incomplete_only: bool = False,
 ) -> GateDecision:
     """Evaluate validated facts; callers must track required evidence independently."""
     status = GateStatus.PASS
@@ -71,11 +72,17 @@ def evaluate_gate(
     complete = evidence_complete and all(
         source.state is EvidenceSourceState.AVAILABLE for source in run.evidence_sources
     )
+    if reachability_incomplete_only and any(
+        source.provider != "reachability" and source.state is not EvidenceSourceState.AVAILABLE
+        for source in run.evidence_sources
+    ):
+        raise ValueError("Non-reachability evidence is also incomplete")
 
     def report(code: str, message: str, action: GateStatus) -> None:
         nonlocal status
         # Exceptions only downgrade finding-specific vulnerability decisions, not failures.
         if active_acceptance and code in {
+            "REACHABLE_VULNERABILITY",
             "REACHABLE_KEV",
             "REACHABLE_HIGH_EPSS",
             "REACHABLE_FIX_AVAILABLE",
@@ -108,7 +115,25 @@ def evaluate_gate(
         )
 
     if not complete:
-        unknown("EVIDENCE_INCOMPLETE", "Required evidence is incomplete or unavailable.")
+        if reachability_incomplete_only:
+            report(
+                "EVIDENCE_INCOMPLETE",
+                "Reachability evidence is incomplete or unavailable.",
+                GateStatus.WARN,
+            )
+        else:
+            inventory_error = next(
+                (
+                    source.error for source in run.evidence_sources
+                    if source.provider == "inventory"
+                    and source.state is EvidenceSourceState.UNAVAILABLE
+                ),
+                None,
+            )
+            message = "Required evidence is incomplete or unavailable."
+            if inventory_error:
+                message += f" Inventory: {inventory_error}"
+            unknown("EVIDENCE_INCOMPLETE", message)
 
     for item in findings:
         finding = item.finding
@@ -118,10 +143,21 @@ def evaluate_gate(
         label = finding.finding_id
         reachability = finding.reachability.state
         if reachability is ReachabilityState.UNKNOWN:
-            unknown("REACHABILITY_UNKNOWN", f"{label}: reachability is unknown.")
+            complete = False
+            report(
+                "REACHABILITY_UNKNOWN",
+                f"{label}: vulnerability detected; cannot determine reachability. "
+                f"Reason: {finding.reachability.unknown_reason}",
+                GateStatus.WARN,
+            )
         elif reachability is ReachabilityState.NOT_FOUND_IN_SCOPE:
             report("NOT_REACHABLE_IN_SCOPE", f"{label}: no path found in scope.", GateStatus.WARN)
         else:
+            report(
+                "REACHABLE_VULNERABILITY",
+                f"{label}: a vulnerable location is reachable.",
+                GateStatus.BLOCK,
+            )
             if finding.kev is not None and finding.kev.listed:
                 report("REACHABLE_KEV", f"{label}: reachable and listed in KEV.", GateStatus.BLOCK)
             if finding.epss is not None and finding.epss.score > parameters.epss_threshold:

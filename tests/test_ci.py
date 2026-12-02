@@ -392,6 +392,13 @@ def test_ci_evaluation_reports_accepted_reachable_finding() -> None:
     assert decision.findings[0].kev.listed
 
 
+def test_ci_blocks_reachable_vulnerability_without_high_exploit_signals() -> None:
+    """A reachable finding blocks even without KEV or high EPSS."""
+    decision = run(evidence(kev=False, epss=0.01))
+    assert decision.status is GateStatus.BLOCK
+    assert "REACHABLE_VULNERABILITY" in {reason.code for reason in decision.reasons}
+
+
 def test_non_reachable_warns_without_losing_completeness() -> None:
     result = run(evidence(ReachabilityState.NOT_FOUND_IN_SCOPE))
     assert result.status is GateStatus.WARN
@@ -400,7 +407,8 @@ def test_non_reachable_warns_without_losing_completeness() -> None:
 
 @pytest.mark.parametrize("missing", ["inventory", "OSV", "reachability", "KEV", "timestamp"])
 def test_omitted_failed_or_inconclusive_evidence_is_incomplete(missing: str) -> None:
-    data = evidence()
+    """Missing evidence remains incomplete independently of reachability-based blocks."""
+    data = evidence(ReachabilityState.NOT_FOUND_IN_SCOPE)
     if missing == "inventory":
         data = CIEvidence(commit_sha=COMMIT, dependencies=None)
     elif missing == "OSV":
@@ -421,6 +429,32 @@ def test_unknown_reachability_is_incomplete() -> None:
     result = run(evidence(ReachabilityState.UNKNOWN))
     assert result.status is GateStatus.WARN
     assert not result.evidence_complete
+
+
+@pytest.mark.parametrize("provider_failure", [False, True])
+def test_strict_policy_distinguishes_unknown_reachability_from_provider_failure(
+    provider_failure: bool,
+) -> None:
+    """Unknown reachability warns; independent provider failures may still block."""
+    data = evidence(ReachabilityState.UNKNOWN)
+    if provider_failure:
+        data.source_errors["OSV"] = "One lookup failed"
+    result = evaluate_ci(
+        repository="example",
+        commit_sha=COMMIT,
+        workflow=FakeWorkflow(data),
+        validators={"PyPI": InvalidValidator()},
+        parameters=PolicyParameters(epss_threshold=0.1, strict_unknown_evidence=True),
+        policy_version="1",
+        analyzer_version="1",
+    ).decision
+    assert result.status is (GateStatus.BLOCK if provider_failure else GateStatus.WARN)
+    assert not result.evidence_complete
+    reachability = next(
+        source for source in result.run.evidence_sources if source.provider == "reachability"
+    )
+    assert reachability.state is EvidenceSourceState.UNAVAILABLE
+    assert any(reason.code == "REACHABILITY_UNKNOWN" for reason in result.reasons)
 
 
 def test_relied_on_invalid_candidate_blocks() -> None:
@@ -508,7 +542,10 @@ def test_coordinator_can_raise_a_clean_gate_decision(recommendation: GateStatus)
 @pytest.mark.parametrize("problem", ["missing", "kev", "invalid_candidate"])
 def test_coordinator_cannot_override_safety_guardrails(problem: str) -> None:
     """Prevent optimistic recommendations from bypassing evidence or candidate checks."""
-    data = evidence(kev=problem == "kev")
+    data = evidence(
+        ReachabilityState.UNKNOWN if problem == "missing" else ReachabilityState.REACHABLE,
+        kev=problem == "kev",
+    )
     data.recommendation = GateRecommendation(status=GateStatus.PASS, rationale="Looks safe.")
     if problem == "missing":
         data.source_errors["OSV"] = "One lookup failed."

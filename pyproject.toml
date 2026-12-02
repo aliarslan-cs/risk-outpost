@@ -17,6 +17,7 @@ dependencies = [
     "pycg==1.0.0",
     "pydantic>=2.11,<3",
     "pydantic-settings>=2.5.2,<3",
+    "resolvelib>=1.1,<2",
     "python-dotenv>=1.0,<2",
     "PyYAML>=6,<7",
 ]

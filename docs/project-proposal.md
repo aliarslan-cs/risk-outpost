@@ -18,7 +18,7 @@ Agents fetch data dynamically via custom tools and Model Context Protocol (MCP) 
 
 ## Deterministic Guardrails & HITL Governance
 * **Semver & Advisory Provenance Gate:** Deterministic Python logic verifies that any proposed or developer-supplied target version exists in the package registry, strictly exceeds the installed version, and satisfies the advisory's fixed range—preventing hallucinated upgrades.
-* **CI Policy & Regression Gate:** Blocks merges on high-EPSS or CISA KEV *reachable* vulnerabilities, flags major-version bumps or failing tests, and surfaces non-reachable findings as non-blocking warnings.
+* **CI Policy & Regression Gate:** Blocks merges on reachable vulnerabilities, flags major-version bumps or failing tests, and surfaces non-reachable findings as non-blocking warnings.
 * **Streamlit HITL Console & Audit Trail:** Displays ranked findings, reachable call sites, test logs, and proposed diffs in a **Streamlit** interface where engineers explicitly approve PR creation or log policy overrides, backed by full execution telemetry.
 
 ## Stack

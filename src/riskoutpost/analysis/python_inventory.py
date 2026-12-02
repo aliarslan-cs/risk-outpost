@@ -321,7 +321,7 @@ def _lock_inventory(
 
 def inventory_dependencies(path: Path) -> list[DependencyRecord]:
     """Inventory a supported file, requiring lockfiles for unpinned declarations."""
-    if path.name == "requirements.txt":
+    if path.suffix.casefold() in {".txt", ".in"}:
         return _parse_requirements(path)
     if path.name == "pyproject.toml":
         roots = _root_requirements(path)

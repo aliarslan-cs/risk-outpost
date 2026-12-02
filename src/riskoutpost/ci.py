@@ -309,6 +309,7 @@ def evaluate_ci(
         parameters,
         evidence_complete=not errors,
         risk_acceptances=risk_acceptances,
+        reachability_incomplete_only=bool(errors) and set(errors) == {"reachability"},
     )
     recommendation = evidence.recommendation
     if recommendation is None:

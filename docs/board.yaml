@@ -218,7 +218,7 @@ tasks:
       - "Correction: previous integration tests did not verify real outcomes. Replaced them with offline CLI-to-policy tests asserting PASS, WARN, strict-evidence BLOCK, invalid-candidate BLOCK, unavailable intelligence, schema, exit codes, unchanged project files, and no network or external command use. The policy is not stubbed. Reachable-exploitation cases are independently covered by CI policy tests; the CLI still lacks call-graph integration. Validation: 326 full-suite tests passed before the final side-effect assertions; the five final integration cases, Ruff and mypy passed."
 
   - id: ARCH-04-05
-    state: Todo
+    state: Refinement
     title: Implement asynchronous vulnerability triage
     description: Add a scheduled/manual CrewAI-led triage use case that scans selected repositories, reuses CI tools and policy components, and ranks findings using exploitation signals and reachability. Persist or export a structured run result and test ordering and partial-provider failures.
     llm-comments: []

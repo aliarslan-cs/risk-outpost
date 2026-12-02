@@ -10,6 +10,9 @@ from pathlib import Path
 import pytest
 
 from riskoutpost import cli
+from riskoutpost.analysis import vulnerable_locations
+from riskoutpost.analysis.inventory import inventory_dependencies
+from riskoutpost.analysis.requirements_resolution import RequirementsResult
 from riskoutpost.domain.ci import CIDecision
 from riskoutpost.domain.models import (
     AdvisoryEvidence,
@@ -99,6 +102,20 @@ def test_real_cli_pipeline_and_read_only_project(
     )
     monkeypatch.setattr(cli, "IntelligenceCache", lambda: cache)
     monkeypatch.setattr(cli, "PyPICandidateVersionValidator", lambda registry: InvalidValidator())
+
+    def offline_requirements(
+        repository: Path, commit: str | None, manifest: str, wheelhouse: Path | None
+    ) -> RequirementsResult:
+        """Return the fixture's exact inventory without network access."""
+        return RequirementsResult(inventory_dependencies(repository / manifest), {}, False)
+
+    monkeypatch.setattr(cli, "resolve_requirements", offline_requirements)
+
+    def unavailable_cve(cve: str) -> dict:
+        """Report a missing routine source without contacting the CVE API."""
+        raise vulnerable_locations.CVELocationError("offline fixture")
+
+    monkeypatch.setattr(vulnerable_locations, "_cve_record", unavailable_cve)
 
     def deny_external_effects(*args: object, **kwargs: object) -> None:
         """Fail if evaluation opens a connection or starts an external command."""

@@ -9,6 +9,7 @@ from typing import TypeVar
 
 from packaging.utils import canonicalize_name
 
+from riskoutpost.analysis.cli_reachability import CLIReachabilityAnalyzer
 from riskoutpost.analysis.inventory import inventory_dependencies
 from riskoutpost.analysis.python_reachability import (
     LocalPythonReachabilityAnalyzer,
@@ -63,10 +64,10 @@ def resolve_manifest(repository: Path, manifest: str | None) -> Path:
     raise ValueError("Supported manifest not found in the project directory")
 
 
-def inventory_at_commit(
-    repository: Path, commit_sha: str, manifest: str | None, ecosystem: str
-) -> list[DependencyRecord]:
-    """Inventory only manifest blobs from the specified commit."""
+def _commit_manifest(
+    repository: Path, commit_sha: str, manifest: str | None
+) -> tuple[dict[str, str], str]:
+    """Validate a commit and locate its selected manifest."""
     root = repository.resolve(strict=True)
     try:
         top = Path(_git(root, "rev-parse", "--show-toplevel", limit=4096).decode().strip())
@@ -102,6 +103,21 @@ def inventory_at_commit(
         )
     if relative not in entries:
         raise ValueError("Supported manifest not found in the requested commit")
+    return entries, relative
+
+
+def resolve_manifest_at_commit(repository: Path, commit_sha: str, manifest: str | None) -> str:
+    """Return the manifest path selected from the requested Git commit."""
+    _, relative = _commit_manifest(repository, commit_sha, manifest)
+    return relative
+
+
+def inventory_at_commit(
+    repository: Path, commit_sha: str, manifest: str | None, ecosystem: str
+) -> list[DependencyRecord]:
+    """Inventory only manifest blobs from the specified commit."""
+    root = repository.resolve(strict=True)
+    entries, relative = _commit_manifest(root, commit_sha, manifest)
     name = Path(relative).name
     names = [relative]
     if name in {"uv.lock", "poetry.lock"}:
@@ -156,13 +172,17 @@ class LocalCIEvidenceWorkflow:
         repository: Path,
         dependencies: list[DependencyRecord],
         cache: IntelligenceCache,
-        analyzer: LocalPythonReachabilityAnalyzer | PythonReachabilityAnalyzer,
+        analyzer: (
+            LocalPythonReachabilityAnalyzer | PythonReachabilityAnalyzer | CLIReachabilityAnalyzer
+        ),
+        inventory_warning: str | None = None,
     ) -> None:
         """Bind the workflow to one checkout, manifest, and provider set."""
         self._repository = repository
         self._dependencies = dependencies
         self._cache = cache
         self._analyzer = analyzer
+        self._inventory_warning = inventory_warning
 
     def collect(self, repository: str, commit_sha: str | None) -> CIEvidence:
         """Return observed evidence; provider failures become explicit unavailable lookups."""
@@ -178,6 +198,8 @@ class LocalCIEvidenceWorkflow:
         signals: list[FindingSignals] = []
         dependencies = self._dependencies
         observed["inventory"] = now
+        if self._inventory_warning is not None:
+            errors["inventory"] = self._inventory_warning
 
         for dependency in dependencies or []:
             advisories = self._collect_dependency(
@@ -233,7 +255,11 @@ class LocalCIEvidenceWorkflow:
         lookups: dict[str, list[EvidenceLookupStatus]],
     ) -> FindingSignals:
         """Gather reachability and CVE-level intelligence for one advisory."""
-        if isinstance(self._analyzer, PythonReachabilityAnalyzer):
+        if isinstance(self._analyzer, CLIReachabilityAnalyzer):
+            reachability = self._analyzer.analyze(
+                self._repository, commit_sha, dependency, advisory
+            )
+        elif isinstance(self._analyzer, PythonReachabilityAnalyzer):
             if commit_sha is None:
                 raise ValueError("Commit reachability requires a commit")
             reachability = self._analyzer.analyze(

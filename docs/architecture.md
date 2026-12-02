@@ -95,7 +95,14 @@ execution. The caller must enforce snapshot identity, immutability and resource
 isolation. A scoped stdio MCP adapter exposes the call-graph analyzer to a
 trusted launcher. The separate initial import scanner only returns `unknown`.
 Both implement the ecosystem-neutral `ReachabilityAnalyzer` contract;
-orchestration and CrewAI tool registration remain separate work. See the [README](../README.md#python-reachability-analysis)
+the CLI uses a temporary project-wide snapshot with wheels verified against a
+lockfile or PyPI metadata, or supplied explicitly through a wheelhouse, and structured CVE
+or reviewed project mappings. Requirements resolution uses the scanner's Python
+environment (or the selected Python target) and reports assumptions about installed versions.
+It treats every function in conventionally production-scoped project files as a possible
+starting point, excludes test, development and environment paths, and never proves absence
+from this mode. CrewAI
+orchestration remains separate work. See the [README](../README.md#python-reachability-analysis)
 for the trust boundary and limitations.
 
 ### Agent orchestration
@@ -125,10 +132,10 @@ Suggested policy behavior:
 
 | Evidence and condition | Suggested result |
 |---|---|
-| Reachable vulnerability is in CISA KEV or exceeds configured EPSS threshold | `BLOCK` |
-| Reachable vulnerability has an available, verified fix but no accepted remediation is present | `BLOCK` according to repository policy |
+| Vulnerability is reachable | `BLOCK`; KEV, high EPSS and available fixes add reasons |
 | Finding is verified non-reachable within supported analysis scope | `WARN` |
-| Reachability or required intelligence is unknown/unavailable | `WARN` by default, with an opt-in strict policy that blocks |
+| Vulnerability reachability is unknown | `WARN`, with the reason and incomplete-evidence status |
+| Required non-reachability intelligence is unknown/unavailable | `WARN` by default; strict policy blocks |
 | Candidate fix is nonexistent, not newer, or outside the advisory's fixed range | Reject candidate; `BLOCK` if the PR relies on that candidate to clear a blocking finding |
 | Major-version change or regression tests fail | `WARN` or `BLOCK` according to repository policy |
 
