@@ -78,7 +78,7 @@ class CrewAICIEvidenceWorkflow:
         self._gateway = gateway
         self._llm = llm
 
-    def collect(self, repository: str, commit_sha: str) -> CIEvidence:
+    def collect(self, repository: str, commit_sha: str | None) -> CIEvidence:
         """Collect tracked evidence and the coordinator's recommendation."""
         if repository != self._repository or commit_sha != self._commit_sha:
             raise ValueError("CI request differs from the authorized workflow scope")

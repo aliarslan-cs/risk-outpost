@@ -81,7 +81,7 @@ class CIEvidence(DomainModel):
     Provider lookup IDs use source_lookup_key with the corresponding tool request.
     """
 
-    commit_sha: str = Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+    commit_sha: str | None = Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
     dependencies: list[DependencyRecord] | None
     advisory_lookups: list[AdvisoryLookup] = Field(default_factory=list)
     signals: list[FindingSignals] = Field(default_factory=list)
@@ -101,7 +101,7 @@ class CIEvidence(DomainModel):
 class CIEvidenceWorkflow(Protocol):
     """Collect independently tracked evidence for an authorized repository commit."""
 
-    def collect(self, repository: str, commit_sha: str) -> CIEvidence:
+    def collect(self, repository: str, commit_sha: str | None) -> CIEvidence:
         """Return evidence or raise an explicit workflow error."""
         ...
 

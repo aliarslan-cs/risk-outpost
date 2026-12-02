@@ -42,38 +42,45 @@ git-ignored; never commit tokens. The full list of settings is in the
 
 ## 2. Run the CLI against a local project
 
-The CLI evaluates one repository at one commit:
+By default the CLI evaluates the current files in a project directory; Git is not
+required. Relative paths are resolved from the current working directory. To evaluate
+a Git commit instead, provide `--commit` and the Git checkout root.
 
 ```text
-riskoutpost check <repository> --commit <sha> [--ecosystem PyPI] [--manifest PATH]
+riskoutpost check <repository> [--commit SHA] [--ecosystem PyPI] [--manifest PATH]
                   [--proposed ENTRIES] [--policy-file PATH] [--json]
 ```
 
 | Argument | Required | Description |
 |---|---|---|
-| `repository` | yes | Path to the project directory. |
-| `--commit` | yes | Full commit SHA to evaluate. |
+| `repository` | yes | Absolute or relative path to the project directory. |
+| `--commit` | no | Full Git SHA; inventory and scan files from this commit instead of the current directory. |
 | `--ecosystem` | no | Ecosystem to check. Defaults to `PyPI`; it is the only supported value. |
 | `--manifest` | no | Manifest to analyze. Defaults to auto-detection. |
 | `--proposed` | no | Comma-separated `ecosystem:name:advisory_id:target_version` entries. |
-| `--policy-file` | no | YAML or JSON policy file. |
+| `--policy-file` | no | JSON or YAML mapping of policy settings; overrides environment defaults. |
 | `--json` | no | Emit JSON instead of human-readable text. |
+
+`check` runs the same CI evaluation as the composite action. It reads the manifest
+from the project directory, queries OSV, NVD, EPSS, and KEV through the local cache
+(network access is needed on a cache miss), and applies the gate policy.
 
 Examples, from the RiskOutpost environment, pointing at another project on disk:
 
 ```powershell
-# Evaluate the current HEAD of a local project
+# Evaluate the current files of a local project
+riskoutpost check C:\dev\my-project
+riskoutpost check ..\my-project
 $sha = git -C C:\dev\my-project rev-parse HEAD
 riskoutpost check C:\dev\my-project --commit $sha
 
 # JSON output, with a proposed upgrade
-riskoutpost check C:\dev\my-project --commit $sha --json `
+riskoutpost check C:\dev\my-project --json `
   --proposed "PyPI:requests:GHSA-xxxx-xxxx-xxxx:2.32.4"
 ```
 
 ```sh
-sha=$(git -C ~/src/my-project rev-parse HEAD)
-riskoutpost check ~/src/my-project --commit "$sha" --json
+riskoutpost check ../my-project --json
 ```
 
 Run `riskoutpost --help` or `riskoutpost check --help` for the full option list.
@@ -84,13 +91,23 @@ If the `riskoutpost` command is not found, activate the virtual environment or r
 
 | Code | Meaning |
 |---|---|
-| `0` | Evaluation completed (`PASS` or `WARN`). |
+| `0` | Evaluation completed with `PASS` or `WARN`. |
 | `1` | Unexpected runtime error. |
-| `2` | Invalid input, such as a missing repository path, unsupported ecosystem, or malformed `--proposed` value. |
+| `2` | Invalid input, such as a missing repository path, unsupported ecosystem, malformed `--proposed` value, or a manifest outside the repository. |
+| `3` | Evaluation decided `BLOCK`. |
 
-> **Current limitation:** `check` validates its arguments but does not yet run
-> dependency analysis. After validation it always reports `PASS`. Do not use its
-> result as a security gate until the evaluation is implemented.
+### Current limitations
+
+- **Reachability is inconclusive.** `check` scans local Python references, but does not
+  connect the call-graph analyzer or prove vulnerable-function reachability. Unknown
+  evidence normally warns; with `strict_unknown_evidence: true` it blocks. Invalid
+  relied-on candidate versions can also block.
+- **Local files are not an immutable snapshot.** Without `--commit`, keep the project
+  unchanged during evaluation. The report's `commit_sha` is `null`.
+- **`--proposed` does not accept or apply a fix.** The proposed version is validated
+  and treated as relied upon; acceptance requires a separate human decision.
+- **Do not use the result as a security gate yet.** Treat `WARN` as "needs review",
+  not as a pass.
 
 ## 3. Run the tests
 

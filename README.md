@@ -146,7 +146,12 @@ if any required lookup is omitted, fails, is inconclusive, or is stale.
 Inventory and reachability timestamps are local observation times. A proposed
 remediation is accepted only when the caller
 attests acceptance and its version validates; validation does not apply changes.
-The CI CLI and production launcher are not yet implemented.
+The `riskoutpost check` CLI evaluates a local directory, without requiring Git;
+an optional commit selects committed files instead.
+Its heuristic reachability scanner reports unknown; strict unknown-evidence policy
+or an invalid relied-on candidate can still produce `BLOCK`. The call-graph
+analyzer is not yet connected to `check`; see
+[tests/README.md](tests/README.md#current-limitations).
 
 The earlier `riskoutpost.analysis.python_reachability.PythonReachabilityAnalyzer`
 only scans committed repository files for heuristic import/call references; it

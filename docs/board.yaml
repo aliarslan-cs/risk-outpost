@@ -183,12 +183,13 @@ tasks:
       - "Approved by user and marked Done."
 
   - id: ARCH-04-02
-    state: Done
+    state: In Review
     title: Add the CI command-line interface
     description: Add a check command that accepts a repository path, commit context, policy configuration, and optional developer-proposed package versions, then emits human-readable and JSON results. Add an --ecosystem option to select one supported ecosystem per invocation, defaulting to PyPI, and reject unsupported values explicitly. Map BLOCK and execution errors to documented non-zero exits while keeping PASS and WARN distinguishable in output; test ecosystem selection, exit codes, and output schema.
     llm-comments:
       - "Implemented CLI module with check command supporting repository path, commit SHA, ecosystem selection, proposed versions, policy file, and manifest options. JSON and human-readable output formats implemented. Exit codes: 0 for success, 2 for input validation errors, 1 for runtime errors. Comprehensive test coverage (23 tests) for argument parsing, validation, and output schemas. Validation: 23 tests passed, mypy and ruff checks passed. Entry point registered in pyproject.toml and working via 'riskoutpost' command."
       - "Approved by user and marked Done."
+      - "Correction: the earlier CLI only returned PASS. The CLI now evaluates local directories by default, or committed files with an optional full SHA; relative paths are supported. JSON/YAML policy overrides are applied; proposed versions are validated but not automatically accepted. BLOCK returns 3, including strict unknown-evidence and invalid relied-on candidates. The heuristic scanner provides call-site evidence but not vulnerability-level reachability; the existing PyCG analyzer is not wired to the CLI. Validation: 64 offline CLI, CI, and scanner tests, Ruff and mypy passed. No live provider requests were made."
 
   - id: ARCH-04-03
     state: Done

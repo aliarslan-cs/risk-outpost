@@ -1,0 +1,248 @@
+"""Tests for the check command wired to the real CI evaluation pipeline."""
+
+import io
+import json
+import subprocess
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from riskoutpost import cli
+from riskoutpost.cli import check_command, create_parser
+from riskoutpost.domain.models import AdvisoryEvidence, EvidenceProvenance, GateStatus
+from riskoutpost.intelligence import epss, kev, nvd, osv
+from riskoutpost.intelligence.cache import CachedResult
+
+
+class FakeCache:
+    """Offline stand-in for IntelligenceCache; CVE lookups always fail as unavailable."""
+
+    ttl_seconds = 3600
+
+    def __init__(
+        self, *, osv_fails: bool = False, advisories: list[AdvisoryEvidence] | None = None
+    ) -> None:
+        """Choose whether OSV fails and which advisories it returns."""
+        self._osv_fails = osv_fails
+        self._advisories = advisories or []
+
+    def query_advisories(self, dependency: object) -> CachedResult[list[AdvisoryEvidence]]:
+        """Return the configured advisories, or raise a provider error when configured to fail."""
+        if self._osv_fails:
+            raise osv.OSVError("osv unavailable")
+        return CachedResult(
+            value=list(self._advisories),
+            retrieved_at=datetime.now(UTC),
+            age_seconds=0.0,
+            cache_hit=True,
+        )
+
+    def get_cvss(self, cve_id: str) -> object:
+        """Simulate an unavailable NVD lookup."""
+        raise nvd.NVDError("nvd unavailable")
+
+    def get_score(self, cve_id: str) -> object:
+        """Simulate an unavailable EPSS lookup."""
+        raise epss.EPSSError("epss unavailable")
+
+    def get_kev(self, cve_id: str) -> object:
+        """Simulate an unavailable KEV lookup."""
+        raise kev.KEVError("kev unavailable")
+
+
+def _advisory(advisory_id: str) -> AdvisoryEvidence:
+    """Build an advisory whose alias is a CVE shared with other advisories."""
+    return AdvisoryEvidence(
+        advisory_id=advisory_id,
+        affected_versions=["1.0"],
+        aliases=["CVE-2020-0001"],
+        provenance=EvidenceProvenance(provider="OSV", retrieved_at=datetime.now(UTC)),
+    )
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    """Create a non-Git PyPI project with one pinned dependency."""
+    (tmp_path / "requirements.txt").write_text("example==1.0\n", encoding="utf-8")
+    return tmp_path
+
+
+@pytest.fixture
+def offline_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replace the network-backed cache with a fake that returns no advisories."""
+    monkeypatch.setattr(cli, "IntelligenceCache", lambda **_: FakeCache())
+
+
+def run_check(argv: list[str]) -> tuple[int, str]:
+    """Run the check command through the real parser and capture its output."""
+    args = create_parser().parse_args(["check", *argv])
+    output = io.StringIO()
+    return check_command(args, output), output.getvalue()
+
+
+def test_clean_project_passes_and_writes_nothing(project: Path, offline_cache: None) -> None:
+    """A dependency with no advisories passes, and the check leaves the repo unchanged."""
+    before = sorted(path.name for path in project.iterdir())
+
+    code, output = run_check([str(project), "--json"])
+
+    result = json.loads(output)
+    assert code == 0
+    assert result["schema_version"] == "1.0"
+    assert result["decision"]["status"] == GateStatus.PASS.value
+    assert result["decision"]["run"]["commit_sha"] is None
+    assert sorted(path.name for path in project.iterdir()) == before
+
+
+def test_human_output_contains_status_line(project: Path, offline_cache: None) -> None:
+    """Human output keeps the 'Status:' line that the action parses."""
+    code, output = run_check([str(project)])
+
+    assert code == 0
+    assert "Status: PASS" in output
+
+
+def test_provider_failure_downgrades_to_warn(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unavailable advisory source is incomplete evidence, so the gate warns."""
+    monkeypatch.setattr(cli, "IntelligenceCache", lambda **_: FakeCache(osv_fails=True))
+
+    code, output = run_check([str(project), "--json"])
+
+    assert code == 0
+    assert json.loads(output)["decision"]["status"] == GateStatus.WARN.value
+
+
+def test_shared_cve_across_advisories_completes(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two advisories sharing a CVE do not duplicate its lookup; the run completes with WARN."""
+    advisories = [_advisory("GHSA-one"), _advisory("GHSA-two")]
+    monkeypatch.setattr(cli, "IntelligenceCache", lambda **_: FakeCache(advisories=advisories))
+
+    code, output = run_check([str(project), "--json"])
+
+    assert code == 0
+    assert json.loads(output)["decision"]["status"] == GateStatus.WARN.value
+
+
+def test_block_status_maps_to_exit_code_three(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A BLOCK decision from the pipeline returns a non-zero exit code."""
+    body = {"schema_version": "1.0", "decision": {"status": "BLOCK", "reasons": []}}
+    blocked = SimpleNamespace(
+        decision=SimpleNamespace(status=GateStatus.BLOCK),
+        model_dump=lambda mode: body,
+    )
+    monkeypatch.setattr(cli, "evaluate_ci", lambda **_: blocked)
+
+    code, output = run_check([str(project)])
+
+    assert code == 3
+    assert "Status: BLOCK" in output
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["/nonexistent/path"],
+        ["{repo}", "--ecosystem", "Invalid"],
+        ["{repo}", "--manifest", "missing.txt"],
+        ["{repo}", "--proposed", "PyPI:absent:CVE-2025-1:2.0"],
+    ],
+    ids=["missing-repo", "bad-ecosystem", "missing-manifest", "unmatched-proposal"],
+)
+def test_invalid_input_returns_exit_two(
+    project: Path, offline_cache: None, argv: list[str]
+) -> None:
+    """Input problems are reported as usage errors before any evaluation runs."""
+    resolved = [str(project) if arg == "{repo}" else arg for arg in argv]
+
+    code, output = run_check(resolved)
+
+    assert code == 2
+    assert output.startswith("error:")
+
+
+def test_manifest_outside_repository_is_rejected(project: Path, offline_cache: None) -> None:
+    """A manifest path that escapes the repository is refused."""
+    code, output = run_check([str(project), "--manifest", "../outside.txt"])
+
+    assert code == 2
+    assert "error:" in output
+
+
+def test_inventory_uses_current_project_files(project: Path, offline_cache: None) -> None:
+    """The CLI inventories the supplied directory's current manifest."""
+    (project / "requirements.txt").write_text("other==2.0\n", encoding="utf-8")
+    code, output = run_check([str(project), "--json"])
+    assert code == 0
+    sources = json.loads(output)["decision"]["run"]["evidence_sources"]
+    osv_source = next(item for item in sources if item["provider"] == "OSV")
+    request = json.loads(osv_source["lookups"][0]["lookup"])
+    assert request["arguments"]["dependency"]["name"] == "other"
+
+
+def test_optional_commit_uses_committed_manifest(project: Path, offline_cache: None) -> None:
+    """Commit mode ignores subsequent changes to the working-tree manifest."""
+    for args in (
+        ["init", "-q"],
+        ["config", "user.email", "test@example.invalid"],
+        ["config", "user.name", "Test"],
+        ["add", "requirements.txt"],
+        ["commit", "-qm", "test"],
+    ):
+        subprocess.run(["git", "-C", str(project), *args], check=True)
+    commit = subprocess.check_output(
+        ["git", "-C", str(project), "rev-parse", "HEAD"], text=True
+    ).strip()
+    (project / "requirements.txt").write_text("other==2.0\n", encoding="utf-8")
+    code, output = run_check([str(project), "--commit", commit, "--json"])
+    decision = json.loads(output)["decision"]
+    sources = decision["run"]["evidence_sources"]
+    osv_source = next(item for item in sources if item["provider"] == "OSV")
+    request = json.loads(osv_source["lookups"][0]["lookup"])
+    assert code == 0
+    assert decision["run"]["commit_sha"] == commit
+    assert request["arguments"]["dependency"]["name"] == "example"
+
+
+def test_unavailable_commit_is_rejected(project: Path, offline_cache: None) -> None:
+    """Commit mode does not silently fall back to the local directory."""
+    code, output = run_check([str(project), "--commit", "a" * 40])
+    assert code == 2
+    assert "error:" in output
+
+
+def test_relative_project_path_scans_local_source(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Relative non-Git directories retain observed call sites without claiming reachability."""
+    (project / "app.py").write_text("import example\nexample.run()\n", encoding="utf-8")
+    monkeypatch.chdir(project.parent)
+    monkeypatch.setattr(
+        cli, "IntelligenceCache", lambda **_: FakeCache(advisories=[_advisory("GHSA-one")])
+    )
+    code, output = run_check([project.name, "--json"])
+    report = json.loads(output)["decision"]
+    assert code == 0
+    reachability = report["findings"][0]["reachability"]
+    assert reachability["state"] == "unknown"
+    assert reachability["commit_sha"] is None
+    assert any(site["path"] == "app.py" for site in reachability["call_sites"])
+
+
+def test_policy_file_can_block_incomplete_evidence(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Strict policy produces a real BLOCK when a provider fails."""
+    monkeypatch.setattr(cli, "IntelligenceCache", lambda **_: FakeCache(osv_fails=True))
+    policy = project / "policy.yml"
+    policy.write_text("strict_unknown_evidence: true\n", encoding="utf-8")
+    code, output = run_check([str(project), "--policy-file", str(policy), "--json"])
+    assert code == 3
+    assert json.loads(output)["decision"]["status"] == "BLOCK"

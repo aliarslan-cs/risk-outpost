@@ -2,16 +2,62 @@
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from typing import TextIO
 
+import yaml  # type: ignore[import-untyped]
+
+from riskoutpost.analysis.inventory import inventory_dependencies
+from riskoutpost.analysis.python_reachability import (
+    LocalPythonReachabilityAnalyzer,
+    PythonReachabilityAnalyzer,
+)
+from riskoutpost.analysis.python_version_validation import PyPICandidateVersionValidator
+from riskoutpost.ci import evaluate_ci
+from riskoutpost.domain.models import GateStatus
+from riskoutpost.domain.policy import PolicyParameters
+from riskoutpost.intelligence.cache import IntelligenceCache
+from riskoutpost.intelligence.pypi import PyPIRegistry
+from riskoutpost.local_ci import (
+    ANALYZER_VERSION,
+    POLICY_VERSION,
+    LocalCIEvidenceWorkflow,
+    build_proposed_candidates,
+    inventory_at_commit,
+    resolve_manifest,
+)
+from riskoutpost.settings import get_settings
+
+_EXIT_CODES = {GateStatus.PASS: 0, GateStatus.WARN: 0, GateStatus.BLOCK: 3}
+
+
+def _policy_parameters(policy_file: str | None) -> PolicyParameters:
+    """Load policy overrides from a JSON or YAML mapping over environment defaults."""
+    settings = get_settings()
+    values = {
+        "epss_threshold": settings.epss_threshold,
+        "strict_unknown_evidence": settings.strict_unknown_evidence,
+        "major_version_policy": settings.major_version_policy,
+        "test_failure_policy": settings.test_failure_policy,
+    }
+    if policy_file:
+        try:
+            overrides = yaml.safe_load(Path(policy_file).read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, yaml.YAMLError) as exc:
+            raise ValueError(f"Cannot read policy file: {exc}") from exc
+        if not isinstance(overrides, dict) or not all(isinstance(k, str) for k in overrides):
+            raise ValueError("Policy file must contain a mapping of policy settings")
+        values.update(overrides)
+    return PolicyParameters.model_validate(values)
+
 
 def _format_human_readable(decision_dict: dict) -> str:
-    """Format CI decision as human-readable output."""
+    """Format a CI decision for people reading terminal output."""
     decision = decision_dict["decision"]
     status = decision["status"]
-    
+
     lines = [
         "RiskOutpost CI Evaluation",
         "========================",
@@ -21,30 +67,13 @@ def _format_human_readable(decision_dict: dict) -> str:
         "",
         f"Decision Reasons ({len(decision['reasons'])} total):",
     ]
-    
+
     if decision["reasons"]:
         for reason in decision["reasons"]:
-            lines.append(f"  - {reason}")
+            lines.append(f"  - [{reason['code']}] {reason['message']}")
     else:
         lines.append("  (no reasons)")
-    
-    if decision_dict.get("recommendation"):
-        rec = decision_dict["recommendation"]
-        lines.extend([
-            "",
-            f"Workflow Recommendation: {rec['status']}",
-            f"Rationale: {rec['rationale']}",
-        ])
-        if rec.get("candidates"):
-            lines.append(f"Suggested Candidates ({len(rec['candidates'])} total):")
-            for candidate in rec["candidates"]:
-                dep = candidate["dependency"]
-                lines.append(
-                    f"  - {dep['ecosystem']}:{dep['name']}"
-                    f" {dep['version']} -> {candidate['target_version']}"
-                    f" for {candidate['advisory_id']}"
-                )
-    
+
     return "\n".join(lines)
 
 
@@ -52,7 +81,7 @@ def _parse_proposed_versions(versions_str: str | None) -> list[tuple[str, str, s
     """Parse comma-separated proposed versions as (ecosystem, name, advisory_id, target_version)."""
     if not versions_str:
         return []
-    
+
     proposed: list[tuple[str, str, str, str]] = []
     for item in versions_str.split(","):
         parts = item.strip().split(":")
@@ -61,49 +90,70 @@ def _parse_proposed_versions(versions_str: str | None) -> list[tuple[str, str, s
                 f"Invalid proposed version format: {item}. "
                 "Expected ecosystem:name:advisory_id:target_version"
             )
+        if any(not part.strip() for part in parts):
+            raise ValueError(f"Proposed version fields must not be empty: {item}")
+        parts = [part.strip() for part in parts]
         proposed.append((parts[0], parts[1], parts[2], parts[3]))
     return proposed
 
 
 def check_command(args: argparse.Namespace, output: TextIO = sys.stdout) -> int:
-    """Execute the check command and return the appropriate exit code."""
-    # TODO: Implement full check command with actual workflow integration
-    # This is a skeleton that validates arguments and shows the structure
-    
-    if not Path(args.repository).exists():
+    """Run the CI evaluation for a local project and return its gate exit code."""
+    repository = Path(args.repository).resolve()
+    if not repository.is_dir():
         output.write(f"error: repository path does not exist: {args.repository}\n")
         return 2
-    
-    if args.ecosystem and args.ecosystem not in ("PyPI",):
+    if args.ecosystem != "PyPI":
         output.write(f"error: unsupported ecosystem: {args.ecosystem}\n")
         return 2
-    
-    # Validate proposed versions format if provided
-    if args.proposed:
-        try:
-            _parse_proposed_versions(args.proposed)
-        except ValueError as e:
-            output.write(f"error: {e}\n")
-            return 2
-    
-    # TODO: Implement actual CI evaluation with CrewAI workflow
-    # For now, this is a placeholder implementation
-    output.write(
-        json.dumps({
-            "schema_version": "1.0",
-            "decision": {
-                "status": "PASS",
-                "reasons": []
-            }
-        })
-        if args.json
-        else "RiskOutpost CI Evaluation\n"
-        "========================\n"
-        "\nStatus: PASS\n"
-        "Schema Version: 1.0\n"
+    if args.commit and not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", args.commit):
+        output.write("error: commit must be 40 or 64 lowercase hex characters\n")
+        return 2
+    try:
+        if args.commit:
+            dependencies = inventory_at_commit(
+                repository, args.commit, args.manifest, args.ecosystem
+            )
+        else:
+            manifest = resolve_manifest(repository, args.manifest)
+            dependencies = inventory_dependencies(manifest, ecosystem=args.ecosystem)
+        parameters = _policy_parameters(args.policy_file)
+        proposals = _parse_proposed_versions(args.proposed)
+        candidates = (
+            build_proposed_candidates(
+                dependencies,
+                args.ecosystem,
+                proposals,
+            )
+            if proposals
+            else []
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        output.write(f"error: {exc}\n")
+        return 2
+
+    workflow = LocalCIEvidenceWorkflow(
+        repository=repository,
+        dependencies=dependencies,
+        cache=IntelligenceCache(),
+        analyzer=PythonReachabilityAnalyzer() if args.commit else LocalPythonReachabilityAnalyzer(),
     )
-    
-    return 0
+    decision = evaluate_ci(
+        repository=str(repository),
+        commit_sha=args.commit,
+        workflow=workflow,
+        validators={"PyPI": PyPICandidateVersionValidator(PyPIRegistry())},
+        parameters=parameters,
+        policy_version=POLICY_VERSION,
+        analyzer_version=ANALYZER_VERSION,
+        proposed=candidates,
+    )
+    result = decision.model_dump(mode="json")
+    if args.json:
+        output.write(json.dumps(result, indent=2) + "\n")
+    else:
+        output.write(_format_human_readable(result) + "\n")
+    return _EXIT_CODES[decision.decision.status]
 
 
 def create_parser() -> argparse.ArgumentParser:
@@ -112,24 +162,22 @@ def create_parser() -> argparse.ArgumentParser:
         prog="riskoutpost",
         description="RiskOutpost: Assess dependency risk before it reaches production.",
     )
-    
+
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
-    
+
     # check command
     check = subparsers.add_parser(
         "check",
-        help="Evaluate a repository commit for dependency risks",
+        help="Evaluate a local project directory for dependency risks",
     )
     check.add_argument(
         "repository",
         type=str,
-        help="Path to the repository directory",
+        help="Project directory, absolute or relative to the current directory",
     )
     check.add_argument(
         "--commit",
-        type=str,
-        required=True,
-        help="Commit SHA to evaluate (40 or 64 hex characters)",
+        help="Optional full Git commit SHA; inventories and scans committed files",
     )
     check.add_argument(
         "--ecosystem",
@@ -161,7 +209,7 @@ def create_parser() -> argparse.ArgumentParser:
         help="Output results in JSON format",
     )
     check.set_defaults(func=check_command)
-    
+
     return parser
 
 
@@ -169,11 +217,11 @@ def main(argv: list[str] | None = None) -> int:
     """Entry point for the CLI."""
     parser = create_parser()
     args = parser.parse_args(argv)
-    
+
     if not hasattr(args, "func"):
         parser.print_help()
         return 0
-    
+
     try:
         return args.func(args)
     except (ValueError, FileNotFoundError) as e:

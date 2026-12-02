@@ -45,7 +45,7 @@ def _identity(dependency: DependencyRecord) -> tuple[str, str, str]:
 def evaluate_ci(
     *,
     repository: str,
-    commit_sha: str,
+    commit_sha: str | None,
     workflow: CIEvidenceWorkflow,
     validators: Mapping[str, CandidateVersionValidator],
     parameters: PolicyParameters,

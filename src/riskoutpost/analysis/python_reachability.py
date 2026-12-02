@@ -233,6 +233,79 @@ def _parse_file(path: str, source: bytes, import_root: str) -> tuple[list[CallSi
     return ordered_sites, incomplete
 
 
+class LocalPythonReachabilityAnalyzer:
+    """Scan local Python files for informational dependency references."""
+
+    def analyze(self, repository: Path, dependency: DependencyRecord) -> ReachabilityEvidence:
+        """Return observed call sites without claiming vulnerability reachability."""
+        import_root = re.sub(r"[-.]+", "_", dependency.name).casefold()
+        sites: list[CallSite] = []
+        incomplete = not import_root.isidentifier() or dependency.ecosystem != "PyPI"
+        count = 0
+        total = 0
+
+        def walk_error(exc: OSError) -> None:
+            """Record inaccessible directories as incomplete."""
+            nonlocal incomplete
+            incomplete = True
+
+        if not incomplete:
+            for current, directories, files in os.walk(
+                repository, followlinks=False, onerror=walk_error
+            ):
+                # Git metadata is not project source; symlinks cannot be safely scoped here.
+                directories[:] = [name for name in directories if name != ".git"]
+                if any((Path(current) / name).is_symlink() for name in directories):
+                    incomplete = True
+                    directories[:] = [
+                        name for name in directories if not (Path(current) / name).is_symlink()
+                    ]
+                for name in files:
+                    if not name.endswith(".py"):
+                        continue
+                    count += 1
+                    if count > _MAX_PYTHON_FILES:
+                        incomplete = True
+                        break
+                    path = Path(current) / name
+                    try:
+                        if path.is_symlink() or not path.is_file():
+                            incomplete = True
+                            continue
+                        with path.open("rb") as stream:
+                            source = stream.read(_MAX_FILE_SIZE + 1)
+                    except OSError:
+                        incomplete = True
+                        continue
+                    total += len(source)
+                    if len(source) > _MAX_FILE_SIZE or total > _MAX_TOTAL_SOURCE:
+                        incomplete = True
+                        break
+                    found, parse_incomplete = _parse_file(
+                        path.relative_to(repository).as_posix(), source, import_root
+                    )
+                    sites.extend(found)
+                    incomplete = incomplete or parse_incomplete
+                if count > _MAX_PYTHON_FILES or total > _MAX_TOTAL_SOURCE:
+                    break
+
+        return ReachabilityEvidence(
+            state=ReachabilityState.UNKNOWN,
+            analysis_scope="Local Python source files observed during this run; not a Git commit",
+            analyzer=_ANALYZER,
+            analyzer_version=_VERSION,
+            commit_sha=None,
+            call_sites=sorted(
+                sites, key=lambda site: (site.path, site.line or 0, site.symbol or "")
+            ),
+            unknown_reason=(
+                "Local source scan was incomplete"
+                if incomplete
+                else "Static references do not establish a path to the vulnerable location"
+            ),
+        )
+
+
 class PythonReachabilityAnalyzer(ReachabilityAnalyzer):
     """Report positive static evidence without treating an empty scan as proof."""
 

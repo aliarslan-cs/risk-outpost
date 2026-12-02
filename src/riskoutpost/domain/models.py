@@ -226,7 +226,7 @@ class ReachabilityEvidence(DomainModel):
     analysis_scope: str = Field(min_length=1)
     analyzer: str = Field(min_length=1)
     analyzer_version: str = Field(min_length=1)
-    commit_sha: str = Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+    commit_sha: str | None = Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
     call_sites: list[CallSite] = Field(default_factory=list)
     confidence: float | None = Field(default=None, ge=0, le=1)
     unknown_reason: str | None = Field(default=None, min_length=1)
@@ -291,7 +291,7 @@ class RunMetadata(DomainModel):
 
     run_id: UUID
     repository: str = Field(min_length=1)
-    commit_sha: str = Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+    commit_sha: str | None = Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
     started_at: datetime
     policy_version: str = Field(min_length=1)
     analyzer_version: str = Field(min_length=1)
