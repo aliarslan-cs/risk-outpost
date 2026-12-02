@@ -78,9 +78,9 @@ class InvalidValidator:
     [
         ("pass", "PASS", 0, None),
         ("warn", "WARN", 0, "NO_KNOWN_FIX"),
-        ("block", "BLOCK", 3, "EVIDENCE_INCOMPLETE"),
+        ("block", "BLOCK", 3, None),
         ("invalid_candidate", "WARN", 0, "NO_KNOWN_FIX"),
-        ("unavailable", "WARN", 0, "EVIDENCE_INCOMPLETE"),
+        ("unavailable", "WARN", 0, None),
     ],
 )
 def test_real_cli_pipeline_and_read_only_project(
@@ -103,6 +103,7 @@ def test_real_cli_pipeline_and_read_only_project(
     )
     monkeypatch.setattr(cli, "IntelligenceCache", lambda: cache)
     monkeypatch.setattr(cli, "PyPICandidateVersionValidator", lambda registry: InvalidValidator())
+    monkeypatch.setattr(cli.PyPIRegistry, "latest_available_version", lambda self, name: "3.0")
 
     def offline_requirements(
         repository: Path, commit: str | None, manifest: str,
@@ -133,13 +134,13 @@ def test_real_cli_pipeline_and_read_only_project(
 
     report = json.loads(output.getvalue())
     decision = report["decision"]
-    assert report["schema_version"] == "2.0"
+    assert report["schema_version"] == "3.0"
     assert exit_code == expected_exit
     assert decision["status"] == expected_status
     if reason is not None:
         assert reason in {item["code"] for item in decision["reasons"]}
     if scenario in {"warn", "invalid_candidate"}:
-        group = decision["findings"][0]
+        group = decision["dependencies"][0]
         assert group["dependency"]["name"] == "example"
         assert group["findings"][0]["advisory"]["advisory_id"] == "CVE-2025-1234"
     if scenario == "unavailable":

@@ -55,7 +55,10 @@ def test_action_preserves_cli_result_and_literal_directory(
     output = tmp_path / "output"
     argument_log = tmp_path / "args"
     directory = "./my project;$(echo injected)"
-    report = {"schema_version": "1.0", "decision": {"status": status, "reasons": []}}
+    report = {
+        "schema_version": "3.0",
+        "decision": {"status": status, "reasons": [], "evidence_complete": True},
+    }
     env = {
         **os.environ,
         "PATH": f"{fakebin}{os.pathsep}{os.environ['PATH']}",

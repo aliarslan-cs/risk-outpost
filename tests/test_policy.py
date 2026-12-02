@@ -16,7 +16,12 @@ from riskoutpost.domain.models import (
     RiskAcceptance,
     RunMetadata,
 )
-from riskoutpost.domain.policy import PolicyFinding, PolicyParameters, evaluate_gate
+from riskoutpost.domain.policy import (
+    PolicyFinding,
+    PolicyParameters,
+    evaluate_gate,
+    proposed_fix_version,
+)
 
 NOW = datetime.now(UTC)
 PROVENANCE = EvidenceProvenance(provider="fixture", retrieved_at=NOW)
@@ -140,3 +145,112 @@ def test_unavailable_inventory_never_passes() -> None:
     result = evaluate_gate(RUN, [], PARAMETERS, evidence_complete=False)
     assert result.status is GateStatus.WARN
     assert not result.evidence_complete
+
+
+def test_proposed_version_covers_every_advisory_in_version_order() -> None:
+    """Prefer the latest documented boundary that resolves all advisory ranges."""
+    first = finding(
+        direct=True,
+        fixed=["2", "10"],
+        ranges=[
+            AdvisoryRange(
+                type="ECOSYSTEM",
+                events=[
+                    AdvisoryRangeEvent(kind="introduced", version="0"),
+                    AdvisoryRangeEvent(kind="fixed", version="2"),
+                    AdvisoryRangeEvent(kind="introduced", version="9"),
+                    AdvisoryRangeEvent(kind="fixed", version="10"),
+                ],
+            )
+        ],
+    )
+    second = finding(
+        direct=True,
+        fixed=["3"],
+        ranges=[
+            AdvisoryRange(
+                type="ECOSYSTEM",
+                events=[
+                    AdvisoryRangeEvent(kind="introduced", version="0"),
+                    AdvisoryRangeEvent(kind="fixed", version="3"),
+                ],
+            )
+        ],
+    )
+    assert proposed_fix_version([first, second]) == ("10", True)
+
+
+def test_latest_fix_is_skipped_when_another_advisory_is_reintroduced() -> None:
+    """Fall back to a safe earlier boundary if the newest affects another finding."""
+    first = finding(
+        direct=True,
+        fixed=["2"],
+        ranges=[
+            AdvisoryRange(
+                type="ECOSYSTEM",
+                events=[
+                    AdvisoryRangeEvent(kind="introduced", version="0"),
+                    AdvisoryRangeEvent(kind="fixed", version="2"),
+                    AdvisoryRangeEvent(kind="introduced", version="3"),
+                ],
+            )
+        ],
+    )
+    second = finding(
+        direct=True,
+        fixed=["2.5", "4"],
+        ranges=[
+            AdvisoryRange(
+                type="ECOSYSTEM",
+                events=[
+                    AdvisoryRangeEvent(kind="introduced", version="0"),
+                    AdvisoryRangeEvent(kind="fixed", version="2.5"),
+                    AdvisoryRangeEvent(kind="introduced", version="3.5"),
+                    AdvisoryRangeEvent(kind="fixed", version="4"),
+                ],
+            )
+        ],
+    )
+    assert proposed_fix_version([first, second]) == ("2.5", True)
+
+
+def test_proposed_version_skips_reintroduced_vulnerability() -> None:
+    """Do not propose a later fix boundary that reintroduces another advisory."""
+    first = finding(
+        direct=True,
+        fixed=["2", "4"],
+        ranges=[
+            AdvisoryRange(
+                type="ECOSYSTEM",
+                events=[
+                    AdvisoryRangeEvent(kind="introduced", version="0"),
+                    AdvisoryRangeEvent(kind="fixed", version="2"),
+                    AdvisoryRangeEvent(kind="introduced", version="2.5"),
+                    AdvisoryRangeEvent(kind="fixed", version="4"),
+                ],
+            )
+        ],
+    )
+    second = finding(
+        direct=True,
+        fixed=["3"],
+        ranges=[
+            AdvisoryRange(
+                type="ECOSYSTEM",
+                events=[
+                    AdvisoryRangeEvent(kind="introduced", version="0"),
+                    AdvisoryRangeEvent(kind="fixed", version="3"),
+                ],
+            )
+        ],
+    )
+    assert proposed_fix_version([first, second]) == ("4", True)
+
+
+def test_no_proposal_when_any_fix_is_unknown_or_unverified() -> None:
+    """Label partial fixes and avoid claiming unsupported boundaries are resolved."""
+    fixed = finding(direct=True, fixed=["2"])
+    assert proposed_fix_version([fixed, finding(direct=True, fixed=[])]) == ("2", False)
+    assert proposed_fix_version([fixed, finding(direct=True, fixed=["3"])]) == (None, False)
+    assert proposed_fix_version([fixed, finding(direct=True, fixed=["invalid"])]) == ("2", False)
+    assert proposed_fix_version([]) == (None, False)

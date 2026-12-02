@@ -90,6 +90,31 @@ def test_missing_project_is_explicit(
     assert project.provenance.provider == "PyPI"
 
 
+def test_latest_available_version_ignores_yanked_and_prereleases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Choose the highest stable release with an available distribution."""
+    payload = project_response(
+        {
+            "1.9": [{"filename": "old.whl", "yanked": False}],
+            "1.10": [{"filename": "stable.tar.gz", "yanked": False}],
+            "2.0": [{"filename": "yanked.whl", "yanked": True}],
+            "3.0rc1": [{"filename": "preview.whl", "yanked": False}],
+            "4.0.dev1": [{"filename": "dev.whl", "yanked": False}],
+        }
+    )
+    monkeypatch.setattr(pypi, "urlopen", lambda *args, **kwargs: BytesIO(payload))
+    assert pypi.PyPIRegistry().latest_available_version("example-pkg") == "1.10"
+
+
+def test_latest_available_version_reports_absence(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Do not claim a version exists when only pre-releases are available."""
+    payload = project_response({"2.0rc1": [{"filename": "pre.whl", "yanked": False}]})
+    monkeypatch.setattr(pypi, "urlopen", lambda *args, **kwargs: BytesIO(payload))
+    with pytest.raises(pypi.PyPIError, match="No available stable"):
+        pypi.PyPIRegistry().latest_available_version("example-pkg")
+
+
 @pytest.mark.parametrize(
     "payload",
     [

@@ -57,6 +57,26 @@ def _range_state(item: AdvisoryRange, target: Version) -> tuple[bool, bool, bool
     return affected, fixed, known
 
 
+def advisory_version_status(
+    advisory: AdvisoryEvidence, target: Version
+) -> tuple[ValidationState, str | None]:
+    """Assess a target version against structured advisory ranges."""
+    try:
+        explicit = [Version(value) for value in advisory.affected_versions]
+        ranges = []
+        for item in advisory.affected_ranges:
+            if not isinstance(item, AdvisoryRange):
+                raise ValueError("Unstructured advisory range")
+            ranges.append(_range_state(item, target))
+        if target in explicit or any(affected for affected, _, _ in ranges):
+            return ValidationState.INVALID, "VERSION_AFFECTED"
+        if ranges and all(known for _, _, known in ranges) and any(fixed for _, fixed, _ in ranges):
+            return ValidationState.VALID, None
+        return ValidationState.UNKNOWN, "FIXED_RANGE_UNKNOWN"
+    except (InvalidVersion, ValueError):
+        return ValidationState.UNKNOWN, "ADVISORY_RANGE_UNSUPPORTED"
+
+
 class PyPICandidateVersionValidator(CandidateVersionValidator):
     """Check PEP 440 versions using injected registry and advisory evidence."""
 
@@ -111,26 +131,9 @@ class PyPICandidateVersionValidator(CandidateVersionValidator):
             advisory_status = ValidationState.INVALID
             reasons.append("NOT_NEWER")
         else:
-            try:
-                explicit = [Version(value) for value in advisory.affected_versions]
-                ranges = []
-                for item in advisory.affected_ranges:
-                    if not isinstance(item, AdvisoryRange):
-                        raise ValueError("Unstructured advisory range")
-                    ranges.append(_range_state(item, target))
-                if target in explicit or any(affected for affected, _, _ in ranges):
-                    advisory_status = ValidationState.INVALID
-                    reasons.append("VERSION_AFFECTED")
-                elif (
-                    ranges
-                    and all(known for _, _, known in ranges)
-                    and any(fixed for _, fixed, _ in ranges)
-                ):
-                    advisory_status = ValidationState.VALID
-                else:
-                    reasons.append("FIXED_RANGE_UNKNOWN")
-            except (InvalidVersion, ValueError):
-                reasons.append("ADVISORY_RANGE_UNSUPPORTED")
+            advisory_status, reason = advisory_version_status(advisory, target)
+            if reason is not None:
+                reasons.append(reason)
         return CandidateFix(
             target_version=target_version,
             registry_status=registry_status,

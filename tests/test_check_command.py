@@ -24,7 +24,7 @@ from riskoutpost.domain.models import (
     GateStatus,
     KevEvidence,
 )
-from riskoutpost.intelligence import epss, kev, nvd, osv
+from riskoutpost.intelligence import epss, kev, nvd, osv, pypi
 from riskoutpost.intelligence.cache import CachedResult
 
 
@@ -50,6 +50,7 @@ def offline_cve_records(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
         return RequirementsResult(dependencies, False)
 
     monkeypatch.setattr(cli, "resolve_requirements", offline_requirements)
+    monkeypatch.setattr(cli.PyPIRegistry, "latest_available_version", lambda self, name: "3.0")
 
 
 class FakeCache:
@@ -177,9 +178,10 @@ def test_clean_project_passes_and_writes_nothing(project: Path, offline_cache: N
 
     result = json.loads(output)
     assert code == 0
-    assert result["schema_version"] == "2.0"
+    assert result["schema_version"] == "3.0"
     assert result["decision"]["status"] == GateStatus.PASS.value
-    assert result["decision"]["findings"] == []
+    assert result["decision"]["dependencies"] == []
+    assert "findings" not in result["decision"]
     assert "run" not in result["decision"]
     assert sorted(path.name for path in project.iterdir()) == before
 
@@ -190,6 +192,21 @@ def test_human_output_contains_status_line(project: Path, offline_cache: None) -
 
     assert code == 0
     assert "Status: PASS" in output
+    assert "Evidence complete: yes" in output
+
+
+def test_human_output_indicates_incomplete_evidence(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Make an evidence-only warning understandable without a generic reason."""
+    monkeypatch.setattr(cli, "IntelligenceCache", lambda **_: FakeCache(osv_fails=True))
+
+    code, output = run_check([str(project)])
+
+    assert code == 0
+    assert "Status: WARN" in output
+    assert "Evidence complete: no" in output
+    assert "EVIDENCE_INCOMPLETE" not in output
 
 
 def test_provider_failure_downgrades_to_warn(
@@ -204,6 +221,7 @@ def test_provider_failure_downgrades_to_warn(
     decision = json.loads(output)["decision"]
     assert decision["status"] == GateStatus.WARN.value
     assert not decision["evidence_complete"]
+    assert decision["reasons"] == []
     assert "run" not in decision
     assert "osv unavailable" not in output
     stderr = capsys.readouterr().err
@@ -230,9 +248,32 @@ def test_inventory_failure_details_are_logged_not_reported(
     assert code == 0
     assert decision["status"] == "WARN"
     assert not decision["evidence_complete"]
-    assert decision["reasons"][0]["message"] == "Required evidence is incomplete or unavailable."
+    assert decision["reasons"] == []
     assert "scanner environment" not in output
     assert "scanner environment" in capsys.readouterr().err
+
+
+def test_incomplete_evidence_does_not_hide_vulnerability_reasons(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep actionable vulnerability reasons when inventory evidence is incomplete."""
+    dependency = DependencyRecord(
+        name="example", ecosystem="PyPI", version="1.0", is_direct=True
+    )
+    monkeypatch.setattr(
+        cli, "resolve_requirements", lambda *args, **kwargs: RequirementsResult([dependency], True)
+    )
+    advisory = _advisory("GHSA-one").model_copy(update={"fixed_versions": ["2.0"]})
+    monkeypatch.setattr(cli, "IntelligenceCache", lambda **_: FakeCache(advisories=[advisory]))
+
+    code, output = run_check([str(project), "--json"])
+
+    decision = json.loads(output)["decision"]
+    assert code == 3
+    assert not decision["evidence_complete"]
+    assert [reason["code"] for reason in decision["reasons"]] == ["FIX_AVAILABLE"]
+    assert decision["dependencies"][0]["dependency"]["proposed_fix_version"] == "2.0"
+    assert decision["dependencies"][0]["dependency"]["proposed_fix_covers_all_findings"] is True
 
 
 def test_shared_cve_across_advisories_completes(
@@ -246,6 +287,24 @@ def test_shared_cve_across_advisories_completes(
 
     assert code == 0
     assert json.loads(output)["decision"]["status"] == GateStatus.WARN.value
+
+
+def test_json_marks_a_fix_as_partial_when_an_advisory_has_no_fix(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Expose a documented fix without implying it resolves an unfixed advisory."""
+    advisories = [
+        _advisory("GHSA-fixed").model_copy(update={"fixed_versions": ["2.0"]}),
+        _advisory("GHSA-unfixed"),
+    ]
+    monkeypatch.setattr(cli, "IntelligenceCache", lambda **_: FakeCache(advisories=advisories))
+
+    code, output = run_check([str(project), "--json"])
+
+    dependency = json.loads(output)["decision"]["dependencies"][0]["dependency"]
+    assert code == 3
+    assert dependency["proposed_fix_version"] == "2.0"
+    assert dependency["proposed_fix_covers_all_findings"] is False
 
 
 def test_json_groups_findings_by_dependency_and_version(
@@ -262,11 +321,19 @@ def test_json_groups_findings_by_dependency_and_version(
     )
     advisories = [_advisory("GHSA-one"), _advisory("GHSA-two")]
     monkeypatch.setattr(cli, "IntelligenceCache", lambda **_: FakeCache(advisories=advisories))
+    lookups: list[str] = []
+
+    def latest(self: pypi.PyPIRegistry, name: str) -> str:
+        """Track registry queries and provide a stable release."""
+        lookups.append(name)
+        return "3.0"
+
+    monkeypatch.setattr(cli.PyPIRegistry, "latest_available_version", latest)
 
     code, output = run_check([str(project), "--json"])
 
     decision = json.loads(output)["decision"]
-    groups = decision["findings"]
+    groups = decision["dependencies"]
     assert code == 0
     assert [(group["dependency"]["name"], group["dependency"]["version"]) for group in groups] == [
         ("example", "1.0"),
@@ -274,20 +341,50 @@ def test_json_groups_findings_by_dependency_and_version(
         ("example", "2.0"),
     ]
     for group in groups:
+        assert group["dependency"]["proposed_fix_version"] is None
+        assert group["dependency"]["proposed_fix_covers_all_findings"] is False
+        assert group["dependency"]["latest_available_version"] == "3.0"
         assert [item["advisory"]["advisory_id"] for item in group["findings"]] == [
             "GHSA-one",
             "GHSA-two",
         ]
         assert all("dependency" not in item and item["finding_id"] for item in group["findings"])
     assert not groups[1]["dependency"]["is_direct"]
+    assert lookups == ["example", "other"]
     assert "run" not in decision
+
+
+def test_failed_latest_lookup_is_logged_without_changing_gate(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Keep the advisory result while making registry lookup failures visible."""
+    monkeypatch.setattr(
+        cli, "IntelligenceCache", lambda **_: FakeCache(advisories=[_advisory("GHSA-one")])
+    )
+
+    def unavailable(self: pypi.PyPIRegistry, name: str) -> str:
+        """Simulate an unavailable PyPI registry."""
+        raise pypi.PyPIError("registry unavailable")
+
+    monkeypatch.setattr(cli.PyPIRegistry, "latest_available_version", unavailable)
+    code, output = run_check([str(project), "--json"])
+    decision = json.loads(output)["decision"]
+    assert code == 0
+    assert decision["status"] == "WARN"
+    assert decision["evidence_complete"]
+    assert decision["dependencies"][0]["dependency"]["latest_available_version"] is None
+    assert "registry unavailable" not in output
+    assert "registry unavailable" in capsys.readouterr().err
 
 
 def test_block_status_maps_to_exit_code_three(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A BLOCK decision from the pipeline returns a non-zero exit code."""
-    body = {"schema_version": "1.0", "decision": {"status": "BLOCK", "reasons": []}}
+    body = {
+        "schema_version": "1.0",
+        "decision": {"status": "BLOCK", "reasons": [], "evidence_complete": True},
+    }
     blocked = SimpleNamespace(
         decision=SimpleNamespace(
             status=GateStatus.BLOCK, findings=[], run=SimpleNamespace(evidence_sources=[])
@@ -404,7 +501,7 @@ def test_local_risk_acceptance_is_reported_without_hiding_evidence(
     decision = json.loads(output)["decision"]
     assert code == 0
     assert decision["accepted_risks"][0]["reason"] == "Temporary mitigation"
-    assert decision["findings"][0]["findings"][0]["advisory"]["advisory_id"] == "GHSA-one"
+    assert decision["dependencies"][0]["findings"][0]["advisory"]["advisory_id"] == "GHSA-one"
 
 
 def test_expired_riskignore_is_an_input_error(project: Path, offline_cache: None) -> None:

@@ -70,14 +70,26 @@ are explicit; incomplete evidence cannot produce a clean pass.
 Progress is written to standard error; the report, including `--json` output, is
 written separately to standard output.
 
-JSON reports use schema version `2.0`. `decision.findings` contains one group
+JSON reports use schema version `3.0`. `decision.dependencies` contains one group
 per ecosystem, dependency name and version; each group has a `dependency` and
 its `findings` array. Findings retain their IDs and advisory details, while
 dependency details appear once per group. An empty array means no findings.
+Each dependency's `proposed_fix_version` is the latest documented boundary
+supported by every advisory with an interpretable fix, or `null` when no common
+boundary can be established. `proposed_fix_covers_all_findings` is false when
+any advisory lacks an interpretable fix or no version is proposed. A partial
+proposal does not resolve every finding. It is not checked for registry
+availability, dependency constraints, compatibility, or installation; review
+and test before upgrading.
+`latest_available_version` is the newest stable PyPI release with a non-yanked
+distribution, regardless of platform or project constraints. Pre-releases and
+development releases are excluded. It is not necessarily a fix. A failed
+lookup or absence of stable releases yields `null` and a stderr message without
+changing the gate decision. The CLI queries PyPI once per affected package.
 The report omits run metadata; unavailable source and lookup details are
-written to standard error. The `evidence_complete` field and decision reasons
-still indicate incomplete evidence. The Python CI decision API retains run
-metadata, flat findings and schema `1.0`.
+written to standard error. The `evidence_complete` field indicates incomplete
+evidence; the report omits its generic reason. The Python CI decision API
+retains run metadata, flat findings and schema `1.0`.
 
 Examples, from the RiskOutpost environment, pointing at another project on disk:
 

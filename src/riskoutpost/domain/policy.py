@@ -7,7 +7,7 @@ from enum import StrEnum
 from packaging.version import InvalidVersion, Version
 from pydantic import Field
 
-from riskoutpost.analysis.python_version_validation import _range_state
+from riskoutpost.analysis.python_version_validation import _range_state, advisory_version_status
 from riskoutpost.domain.models import (
     AdvisoryRange,
     DecisionReason,
@@ -18,6 +18,7 @@ from riskoutpost.domain.models import (
     GateStatus,
     RiskAcceptance,
     RunMetadata,
+    ValidationState,
 )
 from riskoutpost.settings import PolicyAction
 
@@ -169,3 +170,27 @@ def documented_fixes(finding: Finding) -> tuple[list[str], str | None]:
         return result, None
     except (InvalidVersion, ValueError):
         return [], "the advisory's fix versions or ranges cannot be interpreted."
+
+
+def proposed_fix_version(findings: Sequence[Finding]) -> tuple[str | None, bool]:
+    """Choose the latest supported fix boundary and report full coverage."""
+    fixable = [
+        (finding, versions)
+        for finding in findings
+        if (versions := documented_fixes(finding)[0])
+    ]
+    candidates = sorted(
+        {Version(version) for _, versions in fixable for version in versions}, reverse=True
+    )
+    for candidate in candidates:
+        # A boundary must be outside every fixable advisory's affected ranges.
+        if all(
+            (
+                advisory_version_status(finding.advisory, candidate)[0] is ValidationState.VALID
+                if finding.advisory.affected_ranges
+                else str(candidate) in versions
+            )
+            for finding, versions in fixable
+        ):
+            return str(candidate), len(fixable) == len(findings)
+    return None, False

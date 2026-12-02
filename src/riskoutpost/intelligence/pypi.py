@@ -62,6 +62,18 @@ class _Response(BaseModel):
 class PyPIRegistry(PackageRegistry):
     """Look up PyPI projects and implement the package-registry contract."""
 
+    def latest_available_version(self, name: str) -> str:
+        """Return the newest non-yanked stable release or report its absence."""
+        project = self.get_project(name)
+        releases = [
+            release.version
+            for release in project.releases
+            if release.available and not Version(release.version).is_prerelease
+        ]
+        if not releases:
+            raise PyPIError(f"No available stable PyPI release found for {project.name}")
+        return max(releases, key=Version)
+
     def get_project(self, name: str) -> PyPIProject:
         """Return a project's releases or an explicit missing-project result."""
         if len(name) > _MAX_INPUT_LENGTH:

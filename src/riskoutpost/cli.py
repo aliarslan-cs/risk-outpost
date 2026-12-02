@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 import yaml  # type: ignore[import-untyped]
+from packaging.utils import canonicalize_name
 
 from riskoutpost.analysis.inventory import inventory_dependencies
 from riskoutpost.analysis.python_target import python_target
@@ -18,10 +19,10 @@ from riskoutpost.analysis.requirements_resolution import (
 )
 from riskoutpost.ci import evaluate_ci
 from riskoutpost.domain.ci import CIDecision
-from riskoutpost.domain.models import EvidenceSourceState, GateStatus
-from riskoutpost.domain.policy import PolicyParameters
+from riskoutpost.domain.models import EvidenceSourceState, Finding, GateStatus
+from riskoutpost.domain.policy import PolicyParameters, proposed_fix_version
 from riskoutpost.intelligence.cache import IntelligenceCache
-from riskoutpost.intelligence.pypi import PyPIRegistry
+from riskoutpost.intelligence.pypi import PyPIError, PyPIRegistry
 from riskoutpost.local_ci import (
     ANALYZER_VERSION,
     POLICY_VERSION,
@@ -67,6 +68,7 @@ def _format_human_readable(decision_dict: dict) -> str:
         "========================",
         "",
         f"Status: {status}",
+        f"Evidence complete: {'yes' if decision['evidence_complete'] else 'no'}",
         f"Schema Version: {decision_dict['schema_version']}",
         "",
         f"Decision Reasons ({len(decision['reasons'])} total):",
@@ -81,21 +83,46 @@ def _format_human_readable(decision_dict: dict) -> str:
     return "\n".join(lines)
 
 
-def _json_report(decision: CIDecision) -> dict[str, Any]:
+def _json_report(decision: CIDecision, registry: PyPIRegistry | None) -> dict[str, Any]:
     """Group findings and omit detailed run and failure data from the report."""
-    report = decision.model_dump(mode="json", exclude={"decision": {"run"}})
-    groups: dict[tuple[str, str, str], dict[str, Any]] = {}
+    report = decision.model_dump(mode="json", exclude={"decision": {"run", "findings"}})
+    groups: dict[tuple[str, str, str], list[Finding]] = {}
     for finding in decision.decision.findings:
         dependency = finding.dependency
         key = (dependency.ecosystem, dependency.name, dependency.version)
-        if key not in groups:
-            groups[key] = {"dependency": dependency.model_dump(mode="json"), "findings": []}
-        groups[key]["findings"].append(finding.model_dump(mode="json", exclude={"dependency"}))
-    report["schema_version"] = "2.0"
-    report["decision"]["findings"] = list(groups.values())
-    for reason in report["decision"]["reasons"]:
-        if reason["code"] == "EVIDENCE_INCOMPLETE":
-            reason["message"] = "Required evidence is incomplete or unavailable."
+        groups.setdefault(key, []).append(finding)
+    report["schema_version"] = "3.0"
+    grouped_report: list[dict[str, Any]] = []
+    latest_versions: dict[str, str | None] = {}
+    for findings in groups.values():
+        dependency_report = findings[0].dependency.model_dump(mode="json")
+        version, covers_all = proposed_fix_version(findings)
+        dependency_report["proposed_fix_version"] = version
+        dependency_report["proposed_fix_covers_all_findings"] = covers_all
+        if registry is not None:
+            name = canonicalize_name(findings[0].dependency.name)
+            if name not in latest_versions:
+                _progress(f"Looking up latest available PyPI release: {name}")
+                try:
+                    latest_versions[name] = registry.latest_available_version(name)
+                except PyPIError as exc:
+                    _progress(f"PyPI latest version lookup failed for {name}: {exc}")
+                    latest_versions[name] = None
+            dependency_report["latest_available_version"] = latest_versions[name]
+        grouped_report.append(
+            {
+                "dependency": dependency_report,
+                "findings": [
+                    finding.model_dump(mode="json", exclude={"dependency"}) for finding in findings
+                ],
+            }
+        )
+    report["decision"]["dependencies"] = grouped_report
+    report["decision"]["reasons"] = [
+        reason
+        for reason in report["decision"]["reasons"]
+        if reason["code"] != "EVIDENCE_INCOMPLETE"
+    ]
     return report
 
 
@@ -206,11 +233,12 @@ def check_command(args: argparse.Namespace, output: TextIO = sys.stdout) -> int:
         inventory_warning=inventory_warning,
         progress=_progress,
     )
+    registry = PyPIRegistry()
     decision = evaluate_ci(
         repository=str(repository),
         commit_sha=args.commit,
         workflow=workflow,
-        validators={"PyPI": PyPICandidateVersionValidator(PyPIRegistry())},
+        validators={"PyPI": PyPICandidateVersionValidator(registry)},
         parameters=parameters,
         policy_version=POLICY_VERSION,
         analyzer_version=ANALYZER_VERSION,
@@ -218,7 +246,7 @@ def check_command(args: argparse.Namespace, output: TextIO = sys.stdout) -> int:
         risk_acceptances=acceptances,
     )
     _log_evidence_failures(decision)
-    result = _json_report(decision)
+    result = _json_report(decision, registry if args.json else None)
     _progress(f"Evaluation complete: {decision.decision.status.value}")
     if args.json:
         output.write(json.dumps(result, indent=2) + "\n")
