@@ -183,17 +183,18 @@ tasks:
       - "Approved by user and marked Done."
 
   - id: ARCH-04-02
-    state: In Progress
+    state: In Review
     title: Add the CI command-line interface
     description: Add a check command that accepts a repository path, commit context, policy configuration, and optional developer-proposed package versions, then emits human-readable and JSON results. Add an --ecosystem option to select one supported ecosystem per invocation, defaulting to PyPI, and reject unsupported values explicitly. Map BLOCK and execution errors to documented non-zero exits while keeping PASS and WARN distinguishable in output; test ecosystem selection, exit codes, and output schema.
     llm-comments:
-      - "In Progress: implementing CLI module with check command, JSON/human-readable output, ecosystem selection, and exit code mapping."
+      - "Implemented CLI module with check command supporting repository path, commit SHA, ecosystem selection, proposed versions, policy file, and manifest options. JSON and human-readable output formats implemented. Exit codes: 0 for success, 2 for input validation errors, 1 for runtime errors. Comprehensive test coverage (23 tests) for argument parsing, validation, and output schemas. Validation: 23 tests passed, mypy and ruff checks passed. Entry point registered in pyproject.toml and working via 'riskoutpost' command."
 
   - id: ARCH-04-03
-    state: Todo
+    state: In Progress
     title: Integrate RiskOutpost with GitHub Actions
     description: Add a reusable GitHub Actions workflow or action that runs the CI command on pull requests, uses read-only permissions, supports forked PRs without exposing secrets, and uploads the structured report as an artifact. Document setup and test the workflow configuration.
-    llm-comments: []
+    llm-comments:
+      - "In Progress: implementing GitHub Actions workflow for CI evaluation."
 
   - id: ARCH-04-08
     state: Todo
