@@ -190,11 +190,11 @@ tasks:
       - "Implemented CLI module with check command supporting repository path, commit SHA, ecosystem selection, proposed versions, policy file, and manifest options. JSON and human-readable output formats implemented. Exit codes: 0 for success, 2 for input validation errors, 1 for runtime errors. Comprehensive test coverage (23 tests) for argument parsing, validation, and output schemas. Validation: 23 tests passed, mypy and ruff checks passed. Entry point registered in pyproject.toml and working via 'riskoutpost' command."
 
   - id: ARCH-04-03
-    state: In Progress
+    state: In Review
     title: Integrate RiskOutpost with GitHub Actions
     description: Add a reusable GitHub Actions workflow or action that runs the CI command on pull requests, uses read-only permissions, supports forked PRs without exposing secrets, and uploads the structured report as an artifact. Document setup and test the workflow configuration.
     llm-comments:
-      - "In Progress: implementing GitHub Actions workflow for CI evaluation."
+      - "Implemented riskoutpost-check.yml workflow that runs on PR open, synchronize, and reopen events. Supports forked PRs with read-only access. Comments on PR with evaluation results and blocks on BLOCK status. Minimal permissions (contents:read, pull-requests:write). Comprehensive setup documentation with environment variable configuration, secrets handling, forked PR support, and customization examples. Added 16 workflow validation tests. Validation: 16 tests passed, mypy and ruff checks passed, YAML syntax valid."
 
   - id: ARCH-04-08
     state: Todo
@@ -203,10 +203,11 @@ tasks:
     llm-comments: []
 
   - id: ARCH-04-04
-    state: Todo
+    state: In Progress
     title: Verify CI gate behavior end to end
     description: Add integration tests for PASS, WARN, BLOCK, invalid proposed fixes, and unavailable intelligence using deterministic fixtures. Verify the CI exit status and report agree, and that CI mode never writes to the repository or opens a PR.
-    llm-comments: []
+    llm-comments:
+      - "In Progress: implementing comprehensive integration tests for CI gate behavior."
 
   - id: ARCH-04-05
     state: Todo
