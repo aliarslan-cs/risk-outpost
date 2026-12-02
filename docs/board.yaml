@@ -191,12 +191,13 @@ tasks:
       - "Approved by user and marked Done."
 
   - id: ARCH-04-03
-    state: In Review
+    state: Done
     title: Integrate RiskOutpost with GitHub Actions
     description: Add a reusable GitHub Actions workflow or action that runs the CI command on pull requests, uses read-only permissions, supports forked PRs without exposing secrets, and uploads the structured report as an artifact. Document setup and test the workflow configuration.
     llm-comments:
       - "Initially implemented as a workflow for RiskOutpost's own testing - incorrect understanding of purpose (RiskOutpost is a tool for OTHER repos)."
       - "Revised approach: Implemented composite action (.github/actions/riskoutpost-check/action.yml) for reusable distribution. Accepts inputs: repository, commit (required), ecosystem, manifest, proposed-versions, json-output. Provides outputs: status (PASS/WARN/BLOCK) and report (full JSON). Installs from git repo at specified ref. External repos reference via 'uses: aliarslan-cs/risk-outpost/.github/actions/riskoutpost-check@main'. Updated documentation with quick start, full example workflow, input/output specs, and future distribution plans (Docker ghcr.io, PyPI). Added 14 composite action validation tests covering structure, inputs, outputs, and step configuration. Validation: 14 tests passed, mypy and ruff checks clean. Requires public repository for GitHub Actions distribution."
+      - "Approved by user and marked Done."
 
   - id: ARCH-04-08
     state: Todo
