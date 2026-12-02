@@ -192,13 +192,14 @@ tasks:
       - "Correction: the earlier CLI only returned PASS. The CLI now evaluates local directories by default, or committed files with an optional full SHA; relative paths are supported. JSON/YAML policy overrides are applied; proposed versions are validated but not automatically accepted. BLOCK returns 3, including strict unknown-evidence and invalid relied-on candidates. The heuristic scanner provides call-site evidence but not vulnerability-level reachability; the existing PyCG analyzer is not wired to the CLI. Validation: 64 offline CLI, CI, and scanner tests, Ruff and mypy passed. No live provider requests were made."
 
   - id: ARCH-04-03
-    state: Done
+    state: In Review
     title: Integrate RiskOutpost with GitHub Actions
     description: Add a reusable GitHub Actions workflow or action that runs the CI command on pull requests, uses read-only permissions, supports forked PRs without exposing secrets, and uploads the structured report as an artifact. Document setup and test the workflow configuration.
     llm-comments:
       - "Initially implemented as a workflow for RiskOutpost's own testing - incorrect understanding of purpose (RiskOutpost is a tool for OTHER repos)."
       - "Revised approach: Implemented composite action (.github/actions/riskoutpost-check/action.yml) for reusable distribution. Accepts inputs: repository, commit (required), ecosystem, manifest, proposed-versions, json-output. Provides outputs: status (PASS/WARN/BLOCK) and report (full JSON). Installs from git repo at specified ref. External repos reference via 'uses: aliarslan-cs/risk-outpost/.github/actions/riskoutpost-check@main'. Updated documentation with quick start, full example workflow, input/output specs, and future distribution plans (Docker ghcr.io, PyPI). Added 14 composite action validation tests covering structure, inputs, outputs, and step configuration. Validation: 14 tests passed, mypy and ruff checks clean. Requires public repository for GitHub Actions distribution."
       - "Approved by user and marked Done."
+      - "Correction: the previous action relied on a placeholder CLI, installed the caller repository, used eval, masked failures, and did not upload a report. It now installs its own action source, accepts relative directory and optional commit inputs, safely passes arguments, uploads JSON, and propagates BLOCK and execution failures. Legacy repository input remains an alias. Validation: 19 offline action tests, including actual Bash execution for PASS, WARN, BLOCK, input error, and literal metacharacters; Ruff passed. No live GitHub Actions run was performed."
 
   - id: ARCH-04-08
     state: Todo

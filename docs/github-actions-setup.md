@@ -10,25 +10,38 @@ Add the RiskOutpost check to your GitHub Actions workflow:
 - name: RiskOutpost Dependency Check
   uses: aliarslan-cs/risk-outpost/.github/actions/riskoutpost-check@main
   with:
-    repository: .
-    commit: ${{ github.sha }}
+    directory: .
     ecosystem: PyPI
     json-output: 'true'
 ```
 
 ## Inputs
 
-- **repository** (optional): Path to the repository directory. Default: `.` (current directory)
-- **commit** (required): Commit SHA to evaluate (40 or 64 hex characters)
+- **directory** (optional): Project directory, absolute or relative to the workflow workspace. Default: `.`
+- **repository** (optional): Deprecated alias for `directory`; takes precedence when specified.
+- **commit** (optional): Full commit SHA (40 or 64 lowercase hex characters). When supplied, `directory` must be the Git checkout root; committed files are analyzed instead of current files.
 - **ecosystem** (optional): Package ecosystem to check. Default: `PyPI`
 - **manifest** (optional): Specific manifest file to analyze (auto-detect if omitted)
+- **policy-file** (optional): JSON or YAML policy file, relative to the workflow workspace
 - **proposed-versions** (optional): Proposed version upgrades in format `ecosystem:name:advisory_id:target_version` (comma-separated for multiple)
-- **json-output** (optional): Output in JSON format. Default: `false`
+- **json-output** (optional): Print JSON instead of a human-readable summary. Default: `false`
 
 ## Outputs
 
-- **status**: Gate decision status (`PASS`, `WARN`, or `BLOCK`)
-- **report**: Full RiskOutpost evaluation report in the requested format
+- **status**: Gate decision status (`PASS`, `WARN`, `BLOCK`, or `UNKNOWN` on error)
+- **report**: Full JSON report; also uploaded as the `riskoutpost-report` artifact
+
+## Current limitations
+
+- **Reachability is inconclusive.** The CLI reports unknown rather than asserting a
+  vulnerable call path. The call-graph analyzer exists but is not connected to
+  `check`. Unknown evidence warns by default; strict unknown-evidence policy blocks.
+  Invalid relied-on candidate versions can also block. Review WARN results.
+- **Exit codes:** `0` for `PASS` or `WARN`, `3` for `BLOCK`, `2` for invalid input, and
+  `1` for unexpected runtime errors. The action passes these codes through.
+- **Commit SHA:** `actions/checkout` on `pull_request` events normally checks out a
+  merge commit. If specifying `commit`, ensure that commit is available in the checkout.
+  Without `commit`, the action scans current files in `directory`, including local changes.
 
 ## Example Workflow
 
@@ -44,6 +57,8 @@ on:
 jobs:
   riskoutpost:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       
@@ -51,39 +66,16 @@ jobs:
         id: check
         uses: aliarslan-cs/risk-outpost/.github/actions/riskoutpost-check@main
         with:
-          repository: .
-          commit: ${{ github.sha }}
+          directory: .
           json-output: 'true'
-      
-      - name: Comment PR with results
-        if: github.event_name == 'pull_request'
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const status = '${{ steps.check.outputs.status }}';
-            const report = '${{ steps.check.outputs.report }}';
-            
-            const statusEmoji = status === 'PASS' ? '✅' : status === 'BLOCK' ? '🛑' : '⚠️';
-            const comment = `${statusEmoji} **RiskOutpost: ${status}**\n\n\`\`\`json\n${report}\n\`\`\``;
-            
-            github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body: comment,
-            });
-      
-      - name: Block on critical findings
-        if: steps.check.outputs.status == 'BLOCK'
-        run: exit 1
 ```
 
 ## Security Considerations
 
-- The action installs RiskOutpost from the specified GitHub repository and reference
-- Credentials and sensitive data are **not** stored in logs
-- Forked PRs: The action uses public read-only operations only
-- All provider calls are scoped to configured authentication tokens
+- The action installs from its own referenced source, not the calling repository.
+- Use `pull_request`, read-only permissions and no secrets for untrusted fork PRs.
+- Dependency names and versions are sent to intelligence providers. Reports may contain
+  project paths and finding details; control access to artifacts and logs.
 
 ## Configuration
 
@@ -161,7 +153,7 @@ Verify the repository URL and ref are correct. Check GitHub token permissions if
 
 ### Empty report output
 
-Ensure the commit SHA is valid and the repository contains dependency manifest files.
+Ensure the directory contains a supported manifest and any optional commit is available.
 
 ## Support
 
