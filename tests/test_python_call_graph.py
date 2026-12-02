@@ -390,6 +390,21 @@ def test_analyzer_subprocess_is_bounded(
     assert children[0].poll() is not None
 
 
+def test_usage_graph_cache_limit_reports_incomplete_analysis(
+    snapshot: TrustedPythonSnapshot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Make graph cache exhaustion explicit instead of claiming no library usage."""
+    monkeypatch.setattr(python_call_graph, "_MAX_CACHED_USAGE_GRAPHS", 1)
+    snapshot = replace(snapshot, package_files=(("requests", "requests.py"),))
+
+    usage = python_call_graph.ProjectLibraryUsageAnalyzer(snapshot).analyze(
+        dependency("requests", "1.0", True)
+    )
+
+    assert usage.state == "unknown"
+    assert "Project-wide usage graph cache limit exceeded" in usage.limitations
+
+
 def test_mcp_exposes_fixed_scope_multihop_analysis(snapshot: TrustedPythonSnapshot) -> None:
     async def check() -> None:
         async with create_connected_server_and_client_session(create_server(snapshot)) as session:

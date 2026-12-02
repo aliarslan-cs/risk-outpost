@@ -69,6 +69,8 @@ from the project directory, queries OSV, NVD, EPSS, and KEV through the local ca
 (network access is needed on a cache miss), and applies the gate policy. It also
 requests public CVE records for structured function locations, and may download
 locked wheels from PyPI for static analysis.
+Progress is written to standard error; the report, including `--json` output, is
+written separately to standard output.
 
 Examples, from the RiskOutpost environment, pointing at another project on disk:
 
@@ -174,12 +176,29 @@ relying on a result. Dependency inventory still includes declared test or dev
 dependencies when the manifest does not distinguish them from production.
 Analysis is bounded and does not execute project code.
 
+For each advisory, `library_usage` separately reports possible direct and
+transitive call paths to verified Python source in the affected package, even
+when no vulnerable-function mapping is available. These paths are evidence of possible
+library usage, **not** that the vulnerable routine was reached; the vulnerability stays
+unknown without a mapping. `observed` paths are possible static paths, not proof of
+execution. An `unknown` usage result, missing paths, unresolved calls, unavailable
+dependency sources and analysis limits never establish that the package is unused.
+Usage analysis bounds PyCG's value sets and reports unparseable snapshot files;
+unimported templates do not prevent partial usage evidence from other files.
+Direct import references remain in `call_sites` for unknown vulnerability results.
+Conventional `src` layouts are additionally assumed to put `src` on the import path;
+colliding project paths cause an explicit unknown rather than being overwritten.
+Source in native extensions and packages exceeding snapshot limits remains unknown.
+
 For dependency source, `uv.lock` or `poetry.lock` must contain a SHA-256 hash
 for one compatible wheel per analyzed package. Requirements-file scans instead
 verify downloaded wheels against PyPI's SHA-256 metadata, and enforce any hashes
 specified in the requirements. A supplied wheelhouse uses the selected local
 wheel and enforces any declared hashes. Native extensions, source-only packages,
 unsafe archives and unsupported source yield errors or unknown reachability.
+Reading wheel metadata has separate limits from extracting source, so a large
+wheel can resolve successfully while its source remains unavailable for analysis.
+Wheel downloads and wheelhouse files are limited to 64 MiB each.
 The selected wheel is compatible with the target Python and scanner platform; neither
 PyPI metadata nor a lockfile hash proves which artifact a deployment installed.
 Non-PyPI package sources are not yet supported.

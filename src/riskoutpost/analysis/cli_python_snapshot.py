@@ -12,13 +12,17 @@ from tempfile import NamedTemporaryFile
 from urllib.error import URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
-from zipfile import BadZipFile, ZipFile
+from zipfile import BadZipFile, ZipFile, ZipInfo
 
 from packaging.tags import Tag, sys_tags
 from packaging.utils import InvalidWheelFilename, canonicalize_name, parse_wheel_filename
 from packaging.version import InvalidVersion, Version
 
-from riskoutpost.analysis.python_call_graph import PythonEntryPoint
+from riskoutpost.analysis.python_call_graph import (
+    _MAX_GRAPH_FILES,
+    _MAX_GRAPH_SOURCE,
+    PythonEntryPoint,
+)
 from riskoutpost.analysis.python_reachability import (
     _file_scope,
     _git,
@@ -32,11 +36,22 @@ from riskoutpost.settings import get_settings
 _MAX_FILES = 500
 _MAX_FILE = 1024 * 1024
 _MAX_TOTAL = 8 * 1024 * 1024
-_MAX_DOWNLOAD = 32 * 1024 * 1024
+_MAX_DOWNLOAD = 64 * 1024 * 1024
+_MAX_WHEEL_ENTRIES = 20_000
+_MAX_WHEEL_CONTENT = 256 * 1024 * 1024
 
 
 class SnapshotError(RuntimeError):
     """Report source that cannot be safely bound to the project inventory."""
+
+
+def _wheel_metadata_entries(entries: list[ZipInfo]) -> list[ZipInfo]:
+    """Find top-level distribution metadata, excluding vendored distributions."""
+    return [
+        entry for entry in entries
+        if len(PurePosixPath(entry.filename).parts) == 2
+        and entry.filename.endswith(".dist-info/METADATA")
+    ]
 
 
 def _committed_file(repository: Path, commit: str, name: str) -> bytes | None:
@@ -148,7 +163,8 @@ def _lock_hashes(
 
 
 def _copy_project(
-    repository: Path, commit: str | None, destination: Path
+    repository: Path, commit: str | None, destination: Path,
+    project_aliases: dict[str, str] | None = None,
 ) -> tuple[PythonEntryPoint, ...]:
     """Copy bounded production-scoped Python files without executing them."""
     files: list[tuple[str, bytes]] = []
@@ -205,6 +221,14 @@ def _copy_project(
                 add_source(relative, content)
     if not files:
         raise SnapshotError("Project contains no production-scoped Python source files")
+    if project_aliases is not None and not any(name == "src/__init__.py" for name, _ in files):
+        existing_names = {name.casefold() for name, _ in files}
+        aliases = [(name[4:], name, content) for name, content in files if name.startswith("src/")]
+        if any(alias.casefold() in existing_names for alias, _, _ in aliases):
+            raise SnapshotError("Project src import root overlaps another project file")
+        for alias, original, content in aliases:
+            project_aliases[alias] = original
+            files.append((alias, content))
     for name, content in files:
         target = destination.joinpath(*PurePosixPath(name).parts)
         try:
@@ -212,7 +236,10 @@ def _copy_project(
             target.write_bytes(content)
         except OSError as exc:
             raise SnapshotError("Cannot create project source snapshot") from exc
-    return tuple(PythonEntryPoint(name, _file_scope(name)) for name, _ in sorted(files))
+    return tuple(
+        PythonEntryPoint(name, _file_scope(name))
+        for name, _ in sorted(files) if project_aliases is None or name not in project_aliases
+    )
 
 
 def _fetch(url: str, limit: int) -> bytes:
@@ -374,16 +401,19 @@ def _extract_wheel(dependency: DependencyRecord, data: bytes, root: Path) -> tup
     try:
         with ZipFile(BytesIO(data)) as archive:
             entries = archive.infolist()
-            if len(entries) > _MAX_FILES or sum(item.file_size for item in entries) > _MAX_TOTAL:
+            if (
+                len(entries) > _MAX_WHEEL_ENTRIES
+                or sum(item.file_size for item in entries) > _MAX_WHEEL_CONTENT
+            ):
                 raise SnapshotError("Wheel contents exceed the size limit")
             if any(item.flag_bits & 1 or item.compress_type not in {0, 8} for item in entries):
                 raise SnapshotError("Wheel uses unsupported encryption or compression")
-            metadata_names = [
-                item.filename for item in entries if item.filename.endswith(".dist-info/METADATA")
-            ]
-            if len(metadata_names) != 1:
+            metadata_entries = _wheel_metadata_entries(entries)
+            if len(metadata_entries) != 1:
                 raise SnapshotError("Wheel has ambiguous distribution metadata")
-            metadata = BytesParser().parsebytes(archive.read(metadata_names[0]))
+            if metadata_entries[0].file_size > _MAX_FILE:
+                raise SnapshotError("Wheel distribution metadata exceeds the size limit")
+            metadata = BytesParser().parsebytes(archive.read(metadata_entries[0]))
             names, versions = metadata.get_all("Name", []), metadata.get_all("Version", [])
             if (
                 len(names) != 1
@@ -393,6 +423,7 @@ def _extract_wheel(dependency: DependencyRecord, data: bytes, root: Path) -> tup
             ):
                 raise SnapshotError("Wheel metadata does not match the dependency")
             contents: dict[str, bytes] = {}
+            source_size = 0
             for item in entries:
                 name = item.filename
                 parts = PurePosixPath(name).parts
@@ -417,6 +448,9 @@ def _extract_wheel(dependency: DependencyRecord, data: bytes, root: Path) -> tup
                     continue
                 if item.file_size > _MAX_FILE or str(relative) in contents:
                     raise SnapshotError("Wheel has oversized or duplicate Python files")
+                source_size += item.file_size
+                if len(contents) >= _MAX_GRAPH_FILES or source_size > _MAX_GRAPH_SOURCE:
+                    raise SnapshotError("Wheel Python source exceeds the size or file limit")
                 target = root.joinpath(*relative.parts)
                 if target.exists() or target.is_symlink():
                     raise SnapshotError("Wheel source overlaps project or another dependency")

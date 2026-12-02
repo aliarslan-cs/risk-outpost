@@ -11,7 +11,7 @@ from collections import deque
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import Callable, Literal
 
 from packaging.utils import canonicalize_name
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -22,6 +22,7 @@ from riskoutpost.domain.models import (
     CallSite,
     DependencyRecord,
     DependencyScope,
+    LibraryUsageEvidence,
     ReachabilityEvidence,
     ReachabilityState,
 )
@@ -32,6 +33,11 @@ _MAX_OUTPUT = 8 * 1024 * 1024
 _MAX_FILES = 500
 _MAX_FILE = 1024 * 1024
 _MAX_SOURCE = 8 * 1024 * 1024
+_MAX_GRAPH_FILES = 10_000
+_MAX_GRAPH_SOURCE = 64 * 1024 * 1024
+_MAX_USAGE_PATHS = 100
+_MAX_USAGE_OUTPUT = 16 * 1024 * 1024
+_MAX_CACHED_USAGE_GRAPHS = 32 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -66,6 +72,7 @@ class TrustedPythonSnapshot:
     complete_advisory_mappings: tuple[tuple[str, str, str], ...] = ()
     project_wide: bool = False
     package_files: tuple[tuple[str, str], ...] = ()
+    project_aliases: tuple[tuple[str, str], ...] = ()
 
 
 class _GraphValue(BaseModel):
@@ -132,8 +139,8 @@ def _safe_path(root: Path, name: str) -> Path:
     return current
 
 
-def _validate_snapshot_sources(root: Path) -> None:
-    """Bound snapshot source and reject dynamic loading or unsupported binaries."""
+def _validate_snapshot_sources(root: Path, *, allow_dynamic: bool = False) -> int:
+    """Bound snapshot source and count unparseable files in partial usage analysis."""
 
     def walk_error(exc: OSError) -> None:
         raise _AnalysisError("Unable to read snapshot directory") from exc
@@ -141,16 +148,17 @@ def _validate_snapshot_sources(root: Path) -> None:
     file_count = 0
     directory_count = 0
     total_size = 0
+    invalid_sources = 0
     for current, directories, files in os.walk(root, followlinks=False, onerror=walk_error):
         directory_count += len(directories)
-        if directory_count > _MAX_FILES:
+        if directory_count > _MAX_GRAPH_FILES:
             raise _AnalysisError("Snapshot has too many directories")
         for directory in directories:
             if (Path(current) / directory).is_symlink():
                 raise _AnalysisError("Snapshot symlinks are unsupported")
         for name in files:
             file_count += 1
-            if file_count > _MAX_FILES:
+            if file_count > _MAX_GRAPH_FILES:
                 raise _AnalysisError("Snapshot has too many files")
             path = Path(current) / name
             if path.is_symlink() or not path.is_file():
@@ -163,12 +171,17 @@ def _validate_snapshot_sources(root: Path) -> None:
                 raise _AnalysisError("Snapshot source file exceeds the size limit")
             source = path.read_bytes()
             total_size += len(source)
-            if len(source) > _MAX_FILE or total_size > _MAX_SOURCE:
+            if len(source) > _MAX_FILE or total_size > _MAX_GRAPH_SOURCE:
                 raise _AnalysisError("Snapshot source exceeds the size limit")
             try:
                 tree = ast.parse(source, filename=str(path))
             except (SyntaxError, UnicodeError, ValueError, RecursionError) as exc:
+                if allow_dynamic:
+                    invalid_sources += 1
+                    continue
                 raise _AnalysisError("Snapshot contains invalid Python source") from exc
+            if allow_dynamic:
+                continue
             for node in ast.walk(tree):
                 if isinstance(node, ast.Name) and node.id in {
                     "__import__",
@@ -189,15 +202,21 @@ def _validate_snapshot_sources(root: Path) -> None:
                     and (node.module == "importlib" or node.module.startswith("importlib."))
                 ):
                     raise _AnalysisError("Snapshot contains dynamic import machinery")
+    return invalid_sources
 
 
-def _run_pycg(root: Path, entry: str) -> _Graph:
+def _run_pycg(root: Path, entry: str, *, usage: bool = False) -> _Graph:
     """Run only the installed, pinned PyCG module with bounded stdout and time."""
     allowed = {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "TMP", "TEMP"}
     env = {key: value for key, value in os.environ.items() if key.upper() in allowed}
+    command = [sys.executable, "-I", "-m", "pycg"]
+    if usage:
+        command.extend(["--cap", "50"])
+    command.extend(["--package", str(root), str(root / entry)])
+    output_limit = _MAX_USAGE_OUTPUT if usage else _MAX_OUTPUT
     try:
         process = subprocess.Popen(
-            [sys.executable, "-I", "-m", "pycg", "--package", str(root), str(root / entry)],
+            command,
             cwd=root,
             env=env,
             stdin=subprocess.DEVNULL,
@@ -213,8 +232,8 @@ def _run_pycg(root: Path, entry: str) -> _Graph:
     def read_output() -> None:
         assert process.stdout is not None
         try:
-            while len(data) <= _MAX_OUTPUT:
-                chunk = process.stdout.read(min(65536, _MAX_OUTPUT + 1 - len(data)))
+            while len(data) <= output_limit:
+                chunk = process.stdout.read(min(65536, output_limit + 1 - len(data)))
                 if not chunk:
                     return
                 data.extend(chunk)
@@ -228,7 +247,7 @@ def _run_pycg(root: Path, entry: str) -> _Graph:
         reader.join(max(0, deadline - time.monotonic()))
         if reader.is_alive():
             raise _AnalysisError("PyCG timed out")
-        if len(data) > _MAX_OUTPUT:
+        if len(data) > output_limit:
             raise _AnalysisError("PyCG output exceeds the size limit")
         if errors:
             raise _AnalysisError("Could not read PyCG output") from errors[0]
@@ -254,7 +273,9 @@ def _run_pycg(root: Path, entry: str) -> _Graph:
         raise _AnalysisError("PyCG returned invalid or incompatible output") from exc
 
 
-def _validated_graph(root: Path, entry: str, graph: _Graph) -> str:
+def _validated_graph(
+    root: Path, entry: str, graph: _Graph, *, allow_unresolved: bool = False
+) -> str:
     """Check graph completeness and locate the requested entry module."""
     entry_modules: list[str] = []
     line_counts: dict[str, int] = {}
@@ -282,7 +303,7 @@ def _validated_graph(root: Path, entry: str, graph: _Graph) -> str:
         if caller not in graph.definitions:
             raise _AnalysisError("PyCG returned an unknown caller")
         for site in sites:
-            if site.unresolved is not None:
+            if site.unresolved is not None and not allow_unresolved:
                 raise _AnalysisError("PyCG reported an unresolved call")
             if site.module is not None and site.module not in graph.modules:
                 raise _AnalysisError("PyCG call has no analyzed module")
@@ -330,6 +351,144 @@ def _find_path(
                     parents[callee] = (caller, site)
                     queue.append(callee)
     return None
+
+
+def _usage_paths(
+    graph: _Graph, entry_module: str, owned: set[str], scope: DependencyScope
+) -> list[list[CallSite]]:
+    """Find shortest observed paths from project definitions into a dependency."""
+    starts = [name for name, item in graph.definitions.items() if item.module == entry_module]
+    queue = deque(starts)
+    parents: dict[str, tuple[str, CallSite] | None] = {start: None for start in starts}
+    paths: list[list[CallSite]] = []
+    seen: set[tuple[str, int, str]] = set()
+    while queue and len(paths) < _MAX_USAGE_PATHS:
+        caller = queue.popleft()
+        for call in graph.calls.get(caller, []):
+            location = graph.modules[call.module or graph.definitions[caller].module].file
+            for callee in call.callees:
+                definition = graph.definitions.get(callee)
+                if definition is None:
+                    continue
+                site = CallSite(path=location, line=call.line, symbol=callee, scope=scope)
+                if (
+                    definition.kind == "function"
+                    and graph.modules[definition.module].file in owned
+                ):
+                    key = (location, call.line, callee)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    path = [site]
+                    current = caller
+                    while parents[current] is not None:
+                        parent = parents[current]
+                        assert parent is not None
+                        current, previous = parent
+                        path.append(previous)
+                    path.reverse()
+                    path.append(CallSite(
+                        path=graph.modules[definition.module].file,
+                        line=definition.lines[0],
+                        symbol=callee,
+                        scope=scope,
+                    ))
+                    paths.append(path)
+                    if len(paths) >= _MAX_USAGE_PATHS:
+                        return paths
+                elif callee not in parents:
+                    parents[callee] = (caller, site)
+                    queue.append(callee)
+    return paths
+
+
+class ProjectLibraryUsageAnalyzer:
+    """Reuse bounded project graphs to report library usage independently of advisories."""
+
+    def __init__(
+        self, snapshot: TrustedPythonSnapshot, progress: Callable[[str], None] | None = None
+    ) -> None:
+        """Build partial project graphs once for all dependency findings."""
+        self._snapshot = snapshot
+        self._graphs: list[tuple[PythonEntryPoint, _Graph, str]] = []
+        self._limitations: list[str] = []
+        try:
+            root = snapshot.source_root.resolve(strict=True)
+            invalid_sources = _validate_snapshot_sources(root, allow_dynamic=True)
+        except (_AnalysisError, OSError) as exc:
+            self._limitations.append(str(exc))
+            return
+        if invalid_sources:
+            self._limitations.append(
+                f"{invalid_sources} snapshot Python source file(s) could not be parsed"
+            )
+        deadline = time.monotonic() + 120
+        cached_size = 0
+        for index, entry in enumerate(snapshot.entry_points):
+            if time.monotonic() >= deadline:
+                self._limitations.append("Project-wide usage analysis time limit exceeded")
+                break
+            if progress is not None:
+                progress(
+                    f"Analyzing project file {index + 1}/{len(snapshot.entry_points)}: "
+                    f"{entry.path}"
+                )
+            try:
+                _safe_path(root, entry.path)
+                graph = _run_pycg(root, entry.path, usage=True)
+                module = _validated_graph(root, entry.path, graph, allow_unresolved=True)
+            except (_AnalysisError, OSError) as exc:
+                self._limitations.append(f"{entry.path}: {exc}")
+                continue
+            cached_size += len(graph.model_dump_json().encode("utf-8"))
+            if cached_size > _MAX_CACHED_USAGE_GRAPHS:
+                self._limitations.append("Project-wide usage graph cache limit exceeded")
+                break
+            self._graphs.append((entry, graph, module))
+        if any(call.unresolved is not None for _, graph, _ in self._graphs
+               for calls in graph.calls.values() for call in calls):
+            self._limitations.append("Some calls could not be resolved")
+
+    def analyze(self, dependency: DependencyRecord) -> LibraryUsageEvidence:
+        """Return observed paths into this dependency without assessing a CVE."""
+        package = canonicalize_name(dependency.name)
+        owned = {
+            path for name, path in self._snapshot.package_files
+            if canonicalize_name(name) == package
+        }
+        limitations = list(self._limitations)
+        if not owned:
+            limitations.append("Verified Python source for this dependency is unavailable")
+        paths: list[list[CallSite]] = []
+        aliases = dict(self._snapshot.project_aliases)
+        seen: set[tuple[tuple[str, int | None, str | None], ...]] = set()
+        for entry, graph, module in self._graphs:
+            for path in _usage_paths(graph, module, owned, entry.scope):
+                mapped = [
+                    site.model_copy(update={"path": aliases.get(site.path, site.path)})
+                    for site in path
+                ]
+                key = tuple((site.path, site.line, site.symbol) for site in mapped)
+                if key not in seen:
+                    seen.add(key)
+                    paths.append(mapped)
+                if len(paths) >= _MAX_USAGE_PATHS:
+                    limitations.append("Usage paths were truncated")
+                    break
+            if len(paths) >= _MAX_USAGE_PATHS:
+                break
+        limitations.append("Static analysis cannot establish absence or runtime execution")
+        if self._snapshot.project_aliases:
+            limitations.append("The conventional src directory is assumed to be an import root")
+        return LibraryUsageEvidence(
+            state="observed" if paths else "unknown",
+            call_paths=paths,
+            analysis_scope=(
+                "Possible static call paths from conventionally production-scoped project "
+                "functions to verified dependency Python source; not vulnerability evidence"
+            ),
+            limitations=list(dict.fromkeys(limitations)),
+        )
 
 
 def _complete_simple_analysis(
@@ -641,7 +800,11 @@ class PythonCallGraphAnalyzer(ReachabilityAnalyzer):
                     failures.append(str(exc))
                     continue
                 if found is not None and priorities[entry.scope] < best_priority:
-                    paths = found
+                    aliases = dict(snapshot.project_aliases)
+                    paths = [
+                        site.model_copy(update={"path": aliases.get(site.path, site.path)})
+                        for site in found
+                    ]
                     best_priority = priorities[entry.scope]
                     if snapshot.project_wide and best_priority == 0:
                         break

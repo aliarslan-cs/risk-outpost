@@ -7,6 +7,7 @@ import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Callable
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
@@ -14,6 +15,7 @@ import pytest
 from riskoutpost import cli
 from riskoutpost.analysis import cli_python_snapshot, requirements_resolution, vulnerable_locations
 from riskoutpost.analysis.inventory import inventory_dependencies
+from riskoutpost.analysis.python_target import PythonTarget
 from riskoutpost.analysis.requirements_resolution import RequirementsResult, resolve_requirements
 from riskoutpost.cli import check_command, create_parser
 from riskoutpost.domain.models import (
@@ -36,7 +38,8 @@ def offline_cve_records(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
     monkeypatch.setenv("XDG_CACHE_HOME", cache_base)
 
     def offline_requirements(
-        repository: Path, commit: str | None, manifest: str, wheelhouse: Path | None
+        repository: Path, commit: str | None, manifest: str, wheelhouse: Path | None,
+        target: PythonTarget | None = None, progress: Callable[[str], None] | None = None,
     ) -> RequirementsResult:
         """Preserve existing pinned-inventory fixtures without provider requests."""
         if commit is not None:
@@ -585,6 +588,31 @@ def test_cli_scans_nested_production_sources(
     assert reachability["call_sites"][0]["path"] == "src/package/main.py"
 
 
+def test_src_import_root_collision_is_reported_as_unknown(
+    project: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reject ambiguous import roots rather than overwrite project source."""
+    wheelhouse = tmp_path_factory.mktemp("src-collision-wheelhouse")
+    wheelhouse.rmdir()
+    _verified_project(project, wheelhouse)
+    _mapping(project)
+    nested = project / "src" / "app.py"
+    nested.parent.mkdir()
+    nested.write_text("pass\n", encoding="utf-8")
+    monkeypatch.setattr(
+        cli, "IntelligenceCache", lambda: CompleteFakeCache(advisories=[_advisory("GHSA-one")])
+    )
+
+    code, output = run_check([str(project), "--wheelhouse", str(wheelhouse), "--json"])
+
+    assert code == 0, output
+    result = json.loads(output)["decision"]["findings"][0]["reachability"]
+    assert result["state"] == "unknown"
+    assert "src import root overlaps" in result["unknown_reason"]
+    assert result["library_usage"]["state"] == "unknown"
+    assert "src import root overlaps" in result["library_usage"]["limitations"][0]
+
+
 def test_pypi_download_uses_locked_hash_without_sending_source(
     project: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -690,6 +718,34 @@ def test_requirements_pypi_wheel_reaches_vulnerability_and_reuses_cache(
     assert calls == ["https://pypi.org/pypi/example/1.0/json"]
 
 
+def test_wheel_with_vendored_metadata_supports_reachability(
+    project: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Analyze verified source even when the wheel contains vendored metadata."""
+    wheelhouse = tmp_path_factory.mktemp("vendored-metadata-wheelhouse")
+    wheelhouse.rmdir()
+    _verified_project(project, wheelhouse)
+    (project / "uv.lock").unlink()
+    (project / "pyproject.toml").unlink()
+    (project / "requirements.txt").write_text("example==1.0\n", encoding="utf-8")
+    _mapping(project)
+    wheel = wheelhouse / "example-1.0-py3-none-any.whl"
+    with ZipFile(wheel, "a") as archive:
+        archive.writestr(
+            "example/_vendor/other-2.0.dist-info/METADATA",
+            "Metadata-Version: 2.1\nName: other\nVersion: 2.0\n\n",
+        )
+    monkeypatch.setattr(cli, "resolve_requirements", resolve_requirements)
+    monkeypatch.setattr(
+        cli, "IntelligenceCache", lambda: CompleteFakeCache(advisories=[_advisory("GHSA-one")])
+    )
+
+    code, output = run_check([str(project), "--wheelhouse", str(wheelhouse), "--json"])
+
+    assert code == 3, output
+    assert json.loads(output)["decision"]["findings"][0]["reachability"]["state"] == "reachable"
+
+
 def test_target_python_wheel_is_used_for_real_reachability(
     project: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -739,6 +795,32 @@ def test_unpinned_requirements_warn_even_when_no_vulnerability_is_found(
     assert decision["status"] == "WARN"
     assert not decision["evidence_complete"]
     assert any("scanner environment" in reason["message"] for reason in decision["reasons"])
+
+
+def test_json_report_keeps_progress_on_stderr(
+    project: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Show resolution and advisory progress without changing the JSON report."""
+    wheelhouse = tmp_path_factory.mktemp("progress-wheelhouse")
+    wheelhouse.rmdir()
+    _verified_project(project, wheelhouse)
+    (project / "uv.lock").unlink()
+    (project / "pyproject.toml").unlink()
+    (project / "requirements.txt").write_text("example==1.0\n", encoding="utf-8")
+    monkeypatch.setattr(cli, "resolve_requirements", resolve_requirements)
+    monkeypatch.setattr(cli, "IntelligenceCache", lambda: FakeCache())
+
+    code, output = run_check([str(project), "--wheelhouse", str(wheelhouse), "--json"])
+
+    assert code == 0
+    assert json.loads(output)["decision"]["status"] == "PASS"
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert "Selected manifest: requirements.txt" in captured.err
+    assert "Resolving dependency: example" in captured.err
+    assert "Checking advisories 1/1: example 1.0" in captured.err
+    assert "Evaluation complete: PASS" in captured.err
 
 
 @pytest.mark.parametrize("committed", [False, True])
@@ -802,6 +884,213 @@ def test_requirements_transitive_reachability_blocks(
         "bridge.relay", "example.vulnerable", "example.vulnerable"
     ]
     assert any("scanner environment" in reason["message"] for reason in decision["reasons"])
+
+
+@pytest.mark.parametrize("committed", [False, True])
+@pytest.mark.parametrize("mapped", [False, True])
+def test_advisory_reports_indirect_library_usage_in_src_layout(
+    project: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch,
+    committed: bool, mapped: bool,
+) -> None:
+    """Report transitive library usage and require a mapping before blocking."""
+    wheelhouse = tmp_path_factory.mktemp("unmapped-usage-wheelhouse")
+    wheelhouse.rmdir()
+    _verified_project(project, wheelhouse)
+    (project / "uv.lock").unlink()
+    (project / "pyproject.toml").unlink()
+    (project / "requirements.txt").write_text("bridge==2.0\n", encoding="utf-8")
+    bridge = wheelhouse / "bridge-2.0-py3-none-any.whl"
+    with ZipFile(bridge, "w", ZIP_DEFLATED) as archive:
+        archive.writestr("bridge.py", "import example\n\ndef relay():\n    example.vulnerable()\n")
+        archive.writestr(
+            "bridge-2.0.dist-info/METADATA",
+            "Metadata-Version: 2.1\nName: bridge\nVersion: 2.0\nRequires-Dist: example==1.0\n\n",
+        )
+    (project / "app.py").write_text("pass\n", encoding="utf-8")
+    package = project / "src" / "sample"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "helper.py").write_text(
+        "import bridge\n\ndef invoke():\n    bridge.relay()\n", encoding="utf-8"
+    )
+    (package / "main.py").write_text(
+        "from sample import helper\n\ndef run():\n    helper.invoke()\n", encoding="utf-8"
+    )
+    if mapped:
+        _mapping(project)
+
+    class DependencyCache(CompleteFakeCache):
+        """Report an advisory only for the indirect example package."""
+
+        def query_advisories(self, dependency: object) -> CachedResult[list[AdvisoryEvidence]]:
+            """Filter offline advisory results by package."""
+            if getattr(dependency, "name") != "example":
+                return CachedResult(value=[], retrieved_at=datetime.now(UTC), age_seconds=0,
+                                    cache_hit=False)
+            return super().query_advisories(dependency)
+
+    monkeypatch.setattr(cli, "resolve_requirements", resolve_requirements)
+    monkeypatch.setattr(
+        cli, "IntelligenceCache", lambda: DependencyCache(advisories=[_advisory("GHSA-one")])
+    )
+    args = [str(project), "--wheelhouse", str(wheelhouse), "--json"]
+    if committed:
+        for git_args in (
+            ["init", "-q"], ["config", "user.email", "test@example.invalid"],
+            ["config", "user.name", "Test"], ["add", "."], ["commit", "-qm", "snapshot"],
+        ):
+            subprocess.run(["git", "-C", str(project), *git_args], check=True)
+        commit = subprocess.check_output(
+            ["git", "-C", str(project), "rev-parse", "HEAD"], text=True
+        ).strip()
+        (package / "helper.py").write_text("pass\n", encoding="utf-8")
+        args.extend(["--commit", commit])
+
+    code, output = run_check(args)
+
+    assert code == (3 if mapped else 0), output
+    decision = json.loads(output)["decision"]
+    assert decision["status"] == ("BLOCK" if mapped else "WARN")
+    reachability = decision["findings"][0]["reachability"]
+    assert reachability["state"] == ("reachable" if mapped else "unknown")
+    if not mapped:
+        assert "mapping" in reachability["unknown_reason"]
+    usage = reachability["library_usage"]
+    assert usage["state"] == "observed"
+    assert any(
+        path[0]["path"] == "src/sample/main.py"
+        and [site["symbol"] for site in path] == [
+            "sample.helper.invoke", "bridge.relay", "example.vulnerable", "example.vulnerable"
+        ]
+        for path in usage["call_paths"]
+    ), usage
+
+
+def test_unmapped_advisory_reports_multiple_direct_calls_without_blocking(
+    project: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Show direct library call sites without treating them as vulnerable calls."""
+    wheelhouse = tmp_path_factory.mktemp("direct-usage-wheelhouse")
+    wheelhouse.rmdir()
+    _verified_project(project, wheelhouse)
+    (project / "uv.lock").unlink()
+    (project / "pyproject.toml").unlink()
+    (project / "requirements.txt").write_text("example==1.0\n", encoding="utf-8")
+    (project / "app.py").write_text(
+        "import example\n\ndef first():\n    example.vulnerable()\n\n"
+        "def second():\n    example.vulnerable()\n", encoding="utf-8"
+    )
+    (project / "another_file.py").write_text(
+        "import example\n\ndef third():\n    example.vulnerable()\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(cli, "resolve_requirements", resolve_requirements)
+    monkeypatch.setattr(
+        cli, "IntelligenceCache", lambda: CompleteFakeCache(advisories=[_advisory("GHSA-one")])
+    )
+
+    code, output = run_check([str(project), "--wheelhouse", str(wheelhouse), "--json"])
+
+    assert code == 0, output
+    decision = json.loads(output)["decision"]
+    reachability = decision["findings"][0]["reachability"]
+    assert decision["status"] == "WARN"
+    assert reachability["state"] == "unknown"
+    usage = reachability["library_usage"]
+    assert usage["state"] == "observed"
+    assert {
+        (path[0]["path"], path[0]["line"])
+        for path in usage["call_paths"]
+    } == {("app.py", 4), ("app.py", 7), ("another_file.py", 4)}
+    assert "Library usage: example 1.0 (observed)" in cli._format_human_readable(
+        json.loads(output)
+    )
+
+
+def test_import_without_call_does_not_claim_observed_library_usage(
+    project: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep an import as a reference rather than inventing a library call path."""
+    wheelhouse = tmp_path_factory.mktemp("import-only-wheelhouse")
+    wheelhouse.rmdir()
+    _verified_project(project, wheelhouse)
+    (project / "uv.lock").unlink()
+    (project / "pyproject.toml").unlink()
+    (project / "requirements.txt").write_text("example==1.0\n", encoding="utf-8")
+    (project / "app.py").write_text("from example import vulnerable\n", encoding="utf-8")
+    monkeypatch.setattr(cli, "resolve_requirements", resolve_requirements)
+    monkeypatch.setattr(
+        cli, "IntelligenceCache", lambda: CompleteFakeCache(advisories=[_advisory("GHSA-one")])
+    )
+
+    code, output = run_check([str(project), "--wheelhouse", str(wheelhouse), "--json"])
+
+    assert code == 0, output
+    result = json.loads(output)["decision"]["findings"][0]["reachability"]
+    assert result["state"] == "unknown"
+    assert result["library_usage"]["state"] == "unknown"
+    assert result["library_usage"]["call_paths"] == []
+    assert any("from example import vulnerable" == site["symbol"] for site in result["call_sites"])
+    assert "Reference: app.py:1" in cli._format_human_readable(json.loads(output))
+
+
+def test_unresolved_call_does_not_hide_an_observed_library_path(
+    project: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Retain a verified possible path while identifying incomplete graph coverage."""
+    wheelhouse = tmp_path_factory.mktemp("partial-usage-wheelhouse")
+    wheelhouse.rmdir()
+    _verified_project(project, wheelhouse)
+    (project / "uv.lock").unlink()
+    (project / "pyproject.toml").unlink()
+    (project / "requirements.txt").write_text("example==1.0\n", encoding="utf-8")
+    (project / "app.py").write_text(
+        "import example\n\ndef run():\n    unknown.call()\n    example.vulnerable()\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(cli, "resolve_requirements", resolve_requirements)
+    monkeypatch.setattr(
+        cli, "IntelligenceCache", lambda: CompleteFakeCache(advisories=[_advisory("GHSA-one")])
+    )
+
+    code, output = run_check([str(project), "--wheelhouse", str(wheelhouse), "--json"])
+
+    assert code == 0, output
+    result = json.loads(output)["decision"]["findings"][0]["reachability"]
+    assert result["state"] == "unknown"
+    assert result["library_usage"]["state"] == "observed"
+    assert "Some calls could not be resolved" in result["library_usage"]["limitations"]
+
+
+def test_unparseable_dependency_template_does_not_hide_usage(
+    project: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Report partial usage even when a wheel contains an unimported Python template."""
+    wheelhouse = tmp_path_factory.mktemp("template-usage-wheelhouse")
+    wheelhouse.rmdir()
+    _verified_project(project, wheelhouse)
+    (project / "uv.lock").unlink()
+    (project / "pyproject.toml").unlink()
+    (project / "requirements.txt").write_text("example==1.0\n", encoding="utf-8")
+    _mapping(project)
+    with ZipFile(wheelhouse / "example-1.0-py3-none-any.whl", "a") as archive:
+        archive.writestr("example/templates/template.py", "class {{name}}:\n    pass\n")
+    monkeypatch.setattr(cli, "resolve_requirements", resolve_requirements)
+    monkeypatch.setattr(
+        cli, "IntelligenceCache", lambda: CompleteFakeCache(advisories=[_advisory("GHSA-one")])
+    )
+
+    code, output = run_check([str(project), "--wheelhouse", str(wheelhouse), "--json"])
+
+    assert code == 0, output
+    decision = json.loads(output)["decision"]
+    result = decision["findings"][0]["reachability"]
+    assert decision["status"] == "WARN"
+    assert result["state"] == "unknown"
+    assert "invalid Python source" in result["unknown_reason"]
+    assert result["library_usage"]["state"] == "observed"
+    assert "1 snapshot Python source file(s) could not be parsed" in (
+        result["library_usage"]["limitations"]
+    )
 
 
 def test_transitive_project_call_path_blocks(

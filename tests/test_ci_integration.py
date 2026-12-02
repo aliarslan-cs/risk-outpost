@@ -6,12 +6,14 @@ import socket
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Callable
 
 import pytest
 
 from riskoutpost import cli
 from riskoutpost.analysis import vulnerable_locations
 from riskoutpost.analysis.inventory import inventory_dependencies
+from riskoutpost.analysis.python_target import PythonTarget
 from riskoutpost.analysis.requirements_resolution import RequirementsResult
 from riskoutpost.domain.ci import CIDecision
 from riskoutpost.domain.models import (
@@ -104,7 +106,8 @@ def test_real_cli_pipeline_and_read_only_project(
     monkeypatch.setattr(cli, "PyPICandidateVersionValidator", lambda registry: InvalidValidator())
 
     def offline_requirements(
-        repository: Path, commit: str | None, manifest: str, wheelhouse: Path | None
+        repository: Path, commit: str | None, manifest: str, wheelhouse: Path | None,
+        target: PythonTarget | None = None, progress: Callable[[str], None] | None = None,
     ) -> RequirementsResult:
         """Return the fixture's exact inventory without network access."""
         return RequirementsResult(inventory_dependencies(repository / manifest), {}, False)

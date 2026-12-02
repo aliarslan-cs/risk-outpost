@@ -176,6 +176,7 @@ class LocalCIEvidenceWorkflow:
             LocalPythonReachabilityAnalyzer | PythonReachabilityAnalyzer | CLIReachabilityAnalyzer
         ),
         inventory_warning: str | None = None,
+        progress: Callable[[str], None] | None = None,
     ) -> None:
         """Bind the workflow to one checkout, manifest, and provider set."""
         self._repository = repository
@@ -183,6 +184,7 @@ class LocalCIEvidenceWorkflow:
         self._cache = cache
         self._analyzer = analyzer
         self._inventory_warning = inventory_warning
+        self._progress = progress
 
     def collect(self, repository: str, commit_sha: str | None) -> CIEvidence:
         """Return observed evidence; provider failures become explicit unavailable lookups."""
@@ -201,7 +203,12 @@ class LocalCIEvidenceWorkflow:
         if self._inventory_warning is not None:
             errors["inventory"] = self._inventory_warning
 
-        for dependency in dependencies or []:
+        for index, dependency in enumerate(dependencies or []):
+            if self._progress is not None:
+                self._progress(
+                    f"Checking advisories {index + 1}/{len(dependencies)}: "
+                    f"{dependency.name} {dependency.version}"
+                )
             advisories = self._collect_dependency(
                 dependency, commit_sha, now, observed, lookups, signals
             )
@@ -255,6 +262,11 @@ class LocalCIEvidenceWorkflow:
         lookups: dict[str, list[EvidenceLookupStatus]],
     ) -> FindingSignals:
         """Gather reachability and CVE-level intelligence for one advisory."""
+        if self._progress is not None:
+            self._progress(
+                f"Checking reachability: {dependency.name} {dependency.version} "
+                f"({advisory.advisory_id})"
+            )
         if isinstance(self._analyzer, CLIReachabilityAnalyzer):
             reachability = self._analyzer.analyze(
                 self._repository, commit_sha, dependency, advisory
@@ -274,6 +286,8 @@ class LocalCIEvidenceWorkflow:
         epss_scores: list[EpssEvidence] = []
         kev_records: list[KevEvidence] = []
         for cve in advisory_cves(advisory):
+            if self._progress is not None:
+                self._progress(f"Checking CVE intelligence: {cve}")
             status, nvd_cached = self._lookup(
                 "get_nvd_cvss", {"cve_id": cve}, partial(self._cache.get_cvss, cve)
             )

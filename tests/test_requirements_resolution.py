@@ -4,14 +4,19 @@ import hashlib
 import json
 import subprocess
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 
 from riskoutpost.analysis import requirements_resolution
+from riskoutpost.analysis.cli_python_snapshot import _extract_wheel
 from riskoutpost.analysis.python_inventory import InventoryError
 from riskoutpost.analysis.python_target import python_target
-from riskoutpost.analysis.requirements_resolution import resolve_requirements
+from riskoutpost.analysis.requirements_resolution import (
+    RequirementsResolutionError,
+    resolve_requirements,
+)
+from riskoutpost.domain.models import DependencyRecord
 
 
 def _wheel(
@@ -78,6 +83,80 @@ def test_requirement_hashes_choose_matching_wheel_and_reject_mismatch(tmp_path: 
         resolve_requirements(tmp_path, None, "requirements.txt", wheels)
 
 
+def test_large_wheel_contents_do_not_prevent_bounded_metadata_resolution(tmp_path: Path) -> None:
+    """Resolve and extract source from a wheel larger than the previous download limit."""
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    wheel = wheels / "example-1.0-py3-none-any.whl"
+    with ZipFile(wheel, "w") as archive:
+        # Model a large artifact without allocating its entire payload at once.
+        with archive.open("example/data.bin", "w") as payload:
+            for _ in range(55):
+                payload.write(b"x" * (1024 * 1024))
+        for index in range(501):
+            archive.writestr(f"example/data/module_{index}.py", "pass\n")
+        archive.writestr(
+            "example-1.0.dist-info/METADATA",
+            "Metadata-Version: 2.1\nName: example\nVersion: 1.0\n\n",
+        )
+    assert wheel.stat().st_size > 32 * 1024 * 1024
+    (tmp_path / "requirements.txt").write_text("example==1.0\n", encoding="utf-8")
+    result = resolve_requirements(tmp_path, None, "requirements.txt", wheels)
+    assert result.dependencies[0].version == "1.0"
+    output = tmp_path / "source"
+    output.mkdir()
+    paths = _extract_wheel(
+        DependencyRecord(name="example", ecosystem="PyPI", version="1.0", is_direct=True),
+        wheel.read_bytes(), output,
+    )
+    assert len(paths) == 501
+
+
+def test_oversized_wheel_metadata_is_rejected_with_filename(tmp_path: Path) -> None:
+    """Reject oversized metadata while identifying the responsible wheel."""
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    wheel = wheels / "example-1.0-py3-none-any.whl"
+    with ZipFile(wheel, "w", ZIP_DEFLATED) as archive:
+        archive.writestr(
+            "example-1.0.dist-info/METADATA",
+            b"Name: example\nVersion: 1.0\n" + b"x" * (1024 * 1024),
+        )
+    (tmp_path / "requirements.txt").write_text("example==1.0\n", encoding="utf-8")
+    with pytest.raises(RequirementsResolutionError, match="example-1.0.*oversized metadata"):
+        resolve_requirements(tmp_path, None, "requirements.txt", wheels)
+
+
+def test_vendored_distribution_metadata_is_not_treated_as_wheel_metadata(tmp_path: Path) -> None:
+    """Read the root distribution rather than metadata for vendored packages."""
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    wheel = _wheel(wheels, "example", "1.0")
+    with ZipFile(wheel, "a") as archive:
+        archive.writestr(
+            "example/_vendor/other-2.0.dist-info/METADATA",
+            "Metadata-Version: 2.1\nName: other\nVersion: 2.0\n\n",
+        )
+    (tmp_path / "requirements.txt").write_text("example==1.0\n", encoding="utf-8")
+    result = resolve_requirements(tmp_path, None, "requirements.txt", wheels)
+    assert result.dependencies[0].name == "example"
+
+
+def test_multiple_root_distribution_metadata_entries_are_rejected(tmp_path: Path) -> None:
+    """Do not guess which distribution owns an ambiguous wheel."""
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    wheel = _wheel(wheels, "example", "1.0")
+    with ZipFile(wheel, "a") as archive:
+        archive.writestr(
+            "other-2.0.dist-info/METADATA",
+            "Metadata-Version: 2.1\nName: other\nVersion: 2.0\n\n",
+        )
+    (tmp_path / "requirements.txt").write_text("example==1.0\n", encoding="utf-8")
+    with pytest.raises(RequirementsResolutionError, match="ambiguous metadata"):
+        resolve_requirements(tmp_path, None, "requirements.txt", wheels)
+
+
 def test_hashes_can_select_an_alternative_compatible_wheel(tmp_path: Path) -> None:
     """Choose a hash-allowed artifact even when another compatible wheel exists."""
     wheels = tmp_path / "wheels"
@@ -106,6 +185,38 @@ def test_requested_extra_can_select_an_older_release(tmp_path: Path) -> None:
     (tmp_path / "requirements.txt").write_text("example[cli]>=1\n", encoding="utf-8")
     result = resolve_requirements(tmp_path, None, "requirements.txt", wheels)
     assert result.dependencies[0].version == "1.0"
+
+
+def test_requested_extra_only_downloads_candidates_as_needed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Avoid downloading every older release merely to inspect requested extras."""
+    wheels = [_wheel(tmp_path, "example", f"{i}.0", extras=("cli",)) for i in range(1, 6)]
+    urls = {f"https://files.pythonhosted.org/{wheel.name}": wheel for wheel in wheels}
+    releases = {
+        f"{i}.0": [{
+            "filename": wheel.name, "url": url,
+            "digests": {"sha256": hashlib.sha256(wheel.read_bytes()).hexdigest()},
+            "yanked": False,
+        }]
+        for i, (url, wheel) in enumerate(urls.items(), start=1)
+    }
+    downloads: list[str] = []
+
+    def fetch(url: str, limit: int) -> bytes:
+        """Serve package metadata and count requested wheel downloads."""
+        if url == "https://pypi.org/pypi/example/json":
+            return json.dumps({"info": {"name": "example"}, "releases": releases}).encode()
+        downloads.append(url)
+        return urls[url].read_bytes()
+
+    monkeypatch.setattr(requirements_resolution, "_fetch", fetch)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "cache"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    (tmp_path / "requirements.txt").write_text("example[cli]>=1\n", encoding="utf-8")
+    result = resolve_requirements(tmp_path, None, "requirements.txt", None)
+    assert result.dependencies[0].version == "5.0"
+    assert downloads == [f"https://files.pythonhosted.org/{wheels[-1].name}"]
 
 
 def test_hash_mode_rejects_unhashed_transitive_dependencies(tmp_path: Path) -> None:
@@ -198,6 +309,47 @@ def test_target_python_filters_pypi_release_metadata(
         tmp_path, None, "requirements.txt", None, python_target("3.8.12")
     )
     assert result.dependencies[0].version == "1.0"
+
+
+def test_unused_release_with_invalid_python_metadata_does_not_abort_resolution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Validate Python constraints only for releases the resolver actually considers."""
+    wheel = _wheel(tmp_path, "example", "2.0")
+    digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    url = f"https://files.pythonhosted.org/{wheel.name}"
+    old = {
+        "filename": "example-1.0-py3-none-any.whl", "url": url,
+        "digests": {"sha256": digest}, "requires_python": ">=3.3.*", "yanked": False,
+    }
+    new = {
+        "filename": wheel.name, "url": url, "digests": {"sha256": digest},
+        "requires_python": ">=3.8", "yanked": False,
+    }
+
+    def fetch(request_url: str, limit: int) -> bytes:
+        """Serve a valid release and an unrelated invalid older release."""
+        if request_url == "https://pypi.org/pypi/example/json":
+            return json.dumps({
+                "info": {"name": "example"}, "releases": {"1.0": [old], "2.0": [new]}
+            }).encode()
+        if request_url == "https://pypi.org/pypi/example/1.0/json":
+            return json.dumps({
+                "info": {"name": "example", "version": "1.0"}, "urls": [old]
+            }).encode()
+        assert request_url == url
+        return wheel.read_bytes()
+
+    monkeypatch.setattr(requirements_resolution, "_fetch", fetch)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "cache"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    manifest = tmp_path / "requirements.txt"
+    manifest.write_text("example>=1\n", encoding="utf-8")
+    result = resolve_requirements(tmp_path, None, "requirements.txt", None)
+    assert result.dependencies[0].version == "2.0"
+    manifest.write_text("example==1.0\n", encoding="utf-8")
+    with pytest.raises(RequirementsResolutionError, match="Invalid Python requirement"):
+        resolve_requirements(tmp_path, None, "requirements.txt", None)
 
 
 def test_target_patch_version_controls_compatibility(tmp_path: Path) -> None:

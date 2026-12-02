@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from email.parser import BytesParser
 from io import BytesIO
 from pathlib import Path
-from typing import Iterable, Iterator, Mapping, Sequence
+from typing import Callable, Iterable, Iterator, Mapping, Sequence
 from urllib.parse import quote, urlsplit
 from zipfile import BadZipFile, ZipFile
 
@@ -36,6 +36,7 @@ from riskoutpost.analysis.cli_python_snapshot import (
     _project_file,
     _read_cached_wheel,
     _store_cached_wheel,
+    _wheel_metadata_entries,
 )
 from riskoutpost.analysis.python_inventory import InventoryError
 from riskoutpost.analysis.python_target import PythonTarget, python_target
@@ -43,6 +44,11 @@ from riskoutpost.domain.models import DependencyRecord, DependencyScope
 
 _MAX_REQUIREMENTS = 500
 _MAX_PROJECT_METADATA = 16 * 1024 * 1024
+_MAX_WHEEL_METADATA_ENTRIES = 10_000
+_MAX_WHEEL_METADATA_SIZE = 1024 * 1024
+_MAX_PROJECT_LOOKUPS = 512
+_MAX_WHEEL_DOWNLOADS = 1024
+_RESOLUTION_TIMEOUT = 600
 _HASH = re.compile(r"(?:^|\s)--hash(?:=|\s+)(sha256:[0-9a-fA-F]{64})(?=\s|$)")
 _ENV_MARKER = re.compile(
     r"\b(?:os_name|sys_platform|platform_release|platform_system|platform_version|"
@@ -71,6 +77,7 @@ class _Wheel:
     digest: str
     url: str | None
     yanked: bool = False
+    requires_python: str | None = None
 
 
 @dataclass(frozen=True)
@@ -215,14 +222,18 @@ def _metadata(
     try:
         with ZipFile(BytesIO(data)) as archive:
             entries = archive.infolist()
-            if len(entries) > _MAX_FILES or sum(item.file_size for item in entries) > _MAX_TOTAL:
-                raise RequirementsResolutionError("Wheel metadata exceeds the size limit")
-            metadata_files = [
-                entry for entry in entries if entry.filename.endswith(".dist-info/METADATA")
-            ]
-            if len(metadata_files) != 1 or metadata_files[0].file_size > 1024 * 1024:
+            if len(entries) > _MAX_WHEEL_METADATA_ENTRIES:
                 raise RequirementsResolutionError(
-                    "Wheel distribution metadata is missing or oversized"
+                    f"Wheel {candidate.wheel.filename} has too many archive entries"
+                )
+            metadata_files = _wheel_metadata_entries(entries)
+            if len(metadata_files) != 1:
+                raise RequirementsResolutionError(
+                    f"Wheel {candidate.wheel.filename} has missing or ambiguous metadata"
+                )
+            if metadata_files[0].file_size > _MAX_WHEEL_METADATA_SIZE:
+                raise RequirementsResolutionError(
+                    f"Wheel {candidate.wheel.filename} has oversized metadata"
                 )
             if metadata_files[0].flag_bits & 1:
                 raise RequirementsResolutionError("Wheel metadata is encrypted")
@@ -263,19 +274,21 @@ class _Provider(AbstractProvider[_Requirement, _Candidate, str]):
         wheelhouse: Path | None,
         allow_prereleases: bool,
         target: PythonTarget,
+        progress: Callable[[str], None] | None,
     ) -> None:
         """Bind constraints, optional local wheels and per-run caches."""
         self._constraints = constraints
         self._wheelhouse = wheelhouse
         self._allow_prereleases = allow_prereleases
         self._target = target
+        self._progress = progress
         self.has_markers = False
         self._projects: dict[tuple[str, Version | None], list[tuple[Version, _Wheel]]] = {}
         self._metadata: dict[
             tuple[str, Version, str], tuple[list[Requirement], bool, set[str]]
         ] = {}
         self._tags = {tag: index for index, tag in reversed(list(enumerate(target.tags)))}
-        self._deadline = time.monotonic() + 120
+        self._deadline = time.monotonic() + _RESOLUTION_TIMEOUT
         self._downloads = 0
 
     def identify(self, requirement_or_candidate: _Requirement | _Candidate) -> str:
@@ -307,8 +320,14 @@ class _Provider(AbstractProvider[_Requirement, _Candidate, str]):
         key = (name, exact)
         if key in self._projects:
             return self._projects[key]
-        if len(self._projects) >= 128 or time.monotonic() >= self._deadline:
-            raise RequirementsResolutionError("Requirements resolution limit exceeded")
+        if exact is not None and (name, None) in self._projects:
+            return [item for item in self._projects[(name, None)] if item[0] == exact]
+        if len(self._projects) >= _MAX_PROJECT_LOOKUPS:
+            raise RequirementsResolutionError("Requirements project metadata lookup limit exceeded")
+        if time.monotonic() >= self._deadline:
+            raise RequirementsResolutionError("Requirements resolution timed out")
+        if self._progress is not None:
+            self._progress(f"Resolving dependency: {name}")
         files: list[dict] = []
         if self._wheelhouse is not None:
             try:
@@ -381,16 +400,8 @@ class _Provider(AbstractProvider[_Requirement, _Candidate, str]):
             if not ranks:
                 continue
             requires_python = item.get("requires_python")
-            if requires_python:
-                if not isinstance(requires_python, str):
-                    raise RequirementsResolutionError(f"Invalid Python requirement for {filename}")
-                try:
-                    if not SpecifierSet(requires_python).contains(self._target.version):
-                        continue
-                except InvalidSpecifier as exc:
-                    raise RequirementsResolutionError(
-                        f"Invalid Python requirement for {filename}"
-                    ) from exc
+            if requires_python is not None and not isinstance(requires_python, str):
+                raise RequirementsResolutionError(f"Invalid Python requirement for {filename}")
             if self._wheelhouse is not None:
                 path = item["path"]
                 try:
@@ -424,7 +435,10 @@ class _Provider(AbstractProvider[_Requirement, _Candidate, str]):
                     continue
                 if not isinstance(item.get("yanked", False), bool):
                     raise RequirementsResolutionError(f"Invalid yanked status for {filename}")
-                wheel = _Wheel(filename, remote_digest, download_url, item.get("yanked", False))
+                wheel = _Wheel(
+                    filename, remote_digest, download_url, item.get("yanked", False),
+                    requires_python,
+                )
             rank = min(ranks)
             chosen.append((version, rank, wheel))
         chosen.sort(key=lambda item: (item[0], -item[1], item[2].filename), reverse=True)
@@ -437,6 +451,8 @@ class _Provider(AbstractProvider[_Requirement, _Candidate, str]):
         wheel = candidate.wheel
         try:
             if self._wheelhouse is not None:
+                if self._progress is not None:
+                    self._progress(f"Reading wheel: {wheel.filename}")
                 path = self._wheelhouse / wheel.filename
                 if path.is_symlink():
                     raise RequirementsResolutionError("Wheelhouse wheel must not be a symlink")
@@ -446,11 +462,17 @@ class _Provider(AbstractProvider[_Requirement, _Candidate, str]):
                 cache = _cache_path(wheel.digest)
                 cached = _read_cached_wheel(cache, wheel.digest)
                 if cached is not None:
+                    if self._progress is not None:
+                        self._progress(f"Using cached wheel: {wheel.filename}")
                     return cached
-                if self._downloads >= 256 or time.monotonic() >= self._deadline:
+                if self._downloads >= _MAX_WHEEL_DOWNLOADS:
                     raise RequirementsResolutionError("Requirements download limit exceeded")
+                if time.monotonic() >= self._deadline:
+                    raise RequirementsResolutionError("Requirements resolution timed out")
                 if wheel.url is None:
                     raise RequirementsResolutionError("PyPI wheel URL is missing")
+                if self._progress is not None:
+                    self._progress(f"Downloading wheel: {wheel.filename}")
                 data = _fetch(wheel.url, _MAX_DOWNLOAD)
                 self._downloads += 1
             if len(data) > _MAX_DOWNLOAD or hashlib.sha256(data).hexdigest() != wheel.digest:
@@ -470,7 +492,7 @@ class _Provider(AbstractProvider[_Requirement, _Candidate, str]):
         identifier: str,
         requirements: Mapping[str, Iterator[_Requirement]],
         incompatibilities: Mapping[str, Iterator[_Candidate]],
-    ) -> Iterable[_Candidate]:
+    ) -> Callable[[], Iterator[_Candidate]]:
         """Choose compatible versions, hashes and requested extras."""
         items = [*requirements[identifier], *self._constraints.get(identifier, [])]
         extras = frozenset(
@@ -502,8 +524,18 @@ class _Provider(AbstractProvider[_Requirement, _Candidate, str]):
             ]
 
         def supported() -> Iterator[_Candidate]:
-            """Filter requested extras against each candidate's wheel metadata."""
+            """Filter Python compatibility and extras as candidates are needed."""
             for candidate in matching:
+                if candidate.wheel.requires_python:
+                    try:
+                        if not SpecifierSet(candidate.wheel.requires_python).contains(
+                            self._target.version
+                        ):
+                            continue
+                    except InvalidSpecifier as exc:
+                        raise RequirementsResolutionError(
+                            f"Invalid Python requirement for {candidate.wheel.filename}"
+                        ) from exc
                 if extras:
                     key = (candidate.name, candidate.version, candidate.wheel.digest)
                     if key not in self._metadata:
@@ -515,7 +547,7 @@ class _Provider(AbstractProvider[_Requirement, _Candidate, str]):
                         continue
                 yield candidate
 
-        return supported()
+        return supported
 
     def is_satisfied_by(self, requirement: _Requirement, candidate: _Candidate) -> bool:
         """Enforce package, version, extras and any declared artifact hashes."""
@@ -531,6 +563,8 @@ class _Provider(AbstractProvider[_Requirement, _Candidate, str]):
         """Return dependency requirements applicable to the target environment."""
         key = (candidate.name, candidate.version, candidate.wheel.digest)
         if key not in self._metadata:
+            if self._progress is not None:
+                self._progress(f"Inspecting metadata: {candidate.name} {candidate.version}")
             self._metadata[key] = _metadata(self.identify_wheel(candidate), candidate, self._target)
         metadata, compatible, provided_extras = self._metadata[key]
         if not compatible:
@@ -562,6 +596,7 @@ class _Provider(AbstractProvider[_Requirement, _Candidate, str]):
 def resolve_requirements(
     repository: Path, commit: str | None, manifest: str, wheelhouse: Path | None,
     target: PythonTarget | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> RequirementsResult:
     """Resolve requirements and transitives without executing downloaded packages."""
     target = target or python_target(None)
@@ -570,7 +605,7 @@ def resolve_requirements(
     )
     if no_index and wheelhouse is None:
         raise InventoryError("--no-index requires a local --wheelhouse")
-    provider = _Provider(constraints, wheelhouse, allow_prereleases, target)
+    provider = _Provider(constraints, wheelhouse, allow_prereleases, target, progress)
     try:
         result = Resolver(provider, BaseReporter()).resolve(roots, max_rounds=1000)
     except ResolutionImpossible as exc:

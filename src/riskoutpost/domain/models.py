@@ -220,6 +220,26 @@ class CallSite(DomainModel):
     scope: DependencyScope = DependencyScope.UNKNOWN
 
 
+class LibraryUsageEvidence(DomainModel):
+    """Report observed library call paths without asserting vulnerability reachability."""
+
+    state: Literal["observed", "unknown"]
+    call_paths: list[list[CallSite]] = Field(default_factory=list)
+    analysis_scope: str = Field(min_length=1)
+    limitations: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_usage_details(self) -> Self:
+        """Require observed paths or an explanation for inconclusive usage."""
+        if self.state == "observed" and (
+            not self.call_paths or any(not path for path in self.call_paths)
+        ):
+            raise ValueError("observed usage requires nonempty call paths")
+        if self.state == "unknown" and (self.call_paths or not self.limitations):
+            raise ValueError("unknown usage requires a limitation and no call paths")
+        return self
+
+
 class ReachabilityEvidence(DomainModel):
     """Record a bounded reachability result and supporting call sites."""
 
@@ -229,6 +249,7 @@ class ReachabilityEvidence(DomainModel):
     analyzer_version: str = Field(min_length=1)
     commit_sha: str | None = Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
     call_sites: list[CallSite] = Field(default_factory=list)
+    library_usage: LibraryUsageEvidence | None = None
     confidence: float | None = Field(default=None, ge=0, le=1)
     unknown_reason: str | None = Field(default=None, min_length=1)
 

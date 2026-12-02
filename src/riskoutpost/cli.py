@@ -80,6 +80,27 @@ def _format_human_readable(decision_dict: dict) -> str:
     else:
         lines.append("  (no reasons)")
 
+    seen: set[tuple[str, str]] = set()
+    for finding in decision.get("findings", []):
+        dependency = finding["dependency"]
+        identity = (dependency["name"], dependency["version"])
+        usage = finding["reachability"].get("library_usage")
+        if usage is None or identity in seen:
+            continue
+        seen.add(identity)
+        lines.extend(["", f"Library usage: {identity[0]} {identity[1]} ({usage['state']})"])
+        for path in usage["call_paths"]:
+            lines.append("  - " + " -> ".join(
+                f"{site['path']}:{site['line']} ({site['symbol']})" for site in path
+            ))
+        for limitation in usage["limitations"]:
+            lines.append(f"  - Limitation: {limitation}")
+        if finding["reachability"]["state"] == "unknown":
+            for site in finding["reachability"]["call_sites"]:
+                lines.append(
+                    f"  - Reference: {site['path']}:{site['line']} ({site['symbol']})"
+                )
+
     return "\n".join(lines)
 
 
@@ -101,6 +122,11 @@ def _parse_proposed_versions(versions_str: str | None) -> list[tuple[str, str, s
         parts = [part.strip() for part in parts]
         proposed.append((parts[0], parts[1], parts[2], parts[3]))
     return proposed
+
+
+def _progress(message: str) -> None:
+    """Write progress to stderr without contaminating the report on stdout."""
+    print(f"RiskOutpost: {message}", file=sys.stderr, flush=True)
 
 
 def check_command(args: argparse.Namespace, output: TextIO = sys.stdout) -> int:
@@ -125,6 +151,7 @@ def check_command(args: argparse.Namespace, output: TextIO = sys.stdout) -> int:
         else:
             manifest = resolve_manifest(repository, args.manifest)
             selected = manifest.relative_to(repository).as_posix()
+        _progress(f"Selected manifest: {selected}")
         parameters = _policy_parameters(args.policy_file)
         acceptances = load_risk_acceptances(repository, args.commit)
         mappings = load_location_mappings(repository, args.commit)
@@ -132,12 +159,10 @@ def check_command(args: argparse.Namespace, output: TextIO = sys.stdout) -> int:
         source_wheels = None
         inventory_warning = None
         if Path(selected).suffix.casefold() in {".txt", ".in"}:
-            if args.python_version:
-                resolved = resolve_requirements(
-                    repository, args.commit, selected, wheelhouse, target
-                )
-            else:
-                resolved = resolve_requirements(repository, args.commit, selected, wheelhouse)
+            _progress(f"Resolving requirements for Python {target.version} on this platform")
+            resolved = resolve_requirements(
+                repository, args.commit, selected, wheelhouse, target, progress=_progress
+            )
             dependencies = resolved.dependencies
             source_wheels = resolved.wheels
             if resolved.assumed:
@@ -151,6 +176,7 @@ def check_command(args: argparse.Namespace, output: TextIO = sys.stdout) -> int:
             )
         else:
             dependencies = inventory_dependencies(repository / selected, ecosystem=args.ecosystem)
+        _progress(f"Resolved {len(dependencies)} dependencies")
         if args.python_version:
             inventory_warning = (
                 f"Scan targets CPython {target.version} on the scanner's platform, "
@@ -179,6 +205,7 @@ def check_command(args: argparse.Namespace, output: TextIO = sys.stdout) -> int:
             repository, args.commit, dependencies, args.manifest, mappings, Path(directory),
             wheelhouse, source_wheels,
             target.tags if args.python_version else None,
+            _progress,
         )
         workflow = LocalCIEvidenceWorkflow(
             repository=repository,
@@ -186,6 +213,7 @@ def check_command(args: argparse.Namespace, output: TextIO = sys.stdout) -> int:
             cache=IntelligenceCache(),
             analyzer=analyzer,
             inventory_warning=inventory_warning,
+            progress=_progress,
         )
         decision = evaluate_ci(
             repository=str(repository),
@@ -199,6 +227,7 @@ def check_command(args: argparse.Namespace, output: TextIO = sys.stdout) -> int:
             risk_acceptances=acceptances,
         )
     result = decision.model_dump(mode="json")
+    _progress(f"Evaluation complete: {decision.decision.status.value}")
     if args.json:
         output.write(json.dumps(result, indent=2) + "\n")
     else:
