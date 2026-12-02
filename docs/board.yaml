@@ -203,11 +203,11 @@ tasks:
     llm-comments: []
 
   - id: ARCH-04-04
-    state: In Progress
+    state: In Review
     title: Verify CI gate behavior end to end
     description: Add integration tests for PASS, WARN, BLOCK, invalid proposed fixes, and unavailable intelligence using deterministic fixtures. Verify the CI exit status and report agree, and that CI mode never writes to the repository or opens a PR.
     llm-comments:
-      - "In Progress: implementing comprehensive integration tests for CI gate behavior."
+      - "Implemented 12 comprehensive end-to-end integration tests for CI gate behavior covering PASS/WARN/BLOCK status, exit codes (0/2/1), JSON schema validation, proposed version handling, and repository safety (no writes, no PR creation). Tests verify decision schema, CLI output formatting, error handling, and intelligence availability. Validation: 12 tests passed, mypy and ruff checks passed."
 
   - id: ARCH-04-05
     state: Todo
