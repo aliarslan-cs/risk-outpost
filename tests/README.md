@@ -109,6 +109,30 @@ If the `riskoutpost` command is not found, activate the virtual environment or r
 - **Do not use the result as a security gate yet.** Treat `WARN` as "needs review",
   not as a pass.
 
+### Accepting an individual risk
+
+An optional `.riskignore` in the project root records explicitly accepted findings:
+
+```yaml
+risks:
+  - finding_id: "PyPI:example:1.0:GHSA-xxxx-xxxx-xxxx"
+    reason: "Temporary mitigation reviewed by the security team"
+    expires: 2027-01-31
+```
+
+Copy the exact `finding_id` from the JSON report. Each entry requires a nonempty
+reason and an ISO date. The date remains valid through that UTC calendar day;
+expired, malformed, missing, or duplicate entries fail the check. The matching
+finding stays in the report, along with `accepted_risks`, its reason and expiry.
+The acceptance downgrades that finding's vulnerability decision to WARN; it does
+not suppress other findings, invalid candidate fixes, provider errors, or strict
+global incomplete-evidence failures. Unmatched entries have no effect.
+
+In commit mode `.riskignore` is read from the selected commit; otherwise it is read
+from the project directory. Protect `.riskignore` using branch rules and required
+security-owner review (for example CODEOWNERS). Do not rely on an exception added
+by an untrusted pull request without that independent review.
+
 ## 3. Run the tests
 
 Run the full suite from the repository root:

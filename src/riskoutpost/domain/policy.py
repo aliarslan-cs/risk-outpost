@@ -1,5 +1,7 @@
 """Deterministic gate policy over validated, independently gathered evidence."""
 
+from collections.abc import Sequence
+from datetime import UTC, datetime
 from enum import StrEnum
 
 from pydantic import Field
@@ -12,6 +14,7 @@ from riskoutpost.domain.models import (
     GateDecision,
     GateStatus,
     ReachabilityState,
+    RiskAcceptance,
     RunMetadata,
     ValidationState,
 )
@@ -53,16 +56,44 @@ def evaluate_gate(
     parameters: PolicyParameters,
     *,
     evidence_complete: bool,
+    risk_acceptances: Sequence[RiskAcceptance] = (),
 ) -> GateDecision:
     """Evaluate validated facts; callers must track required evidence independently."""
     status = GateStatus.PASS
     reasons: list[DecisionReason] = []
+    acceptances = {item.finding_id: item for item in risk_acceptances}
+    if len(acceptances) != len(risk_acceptances):
+        raise ValueError("Duplicate risk acceptance for a finding")
+    if any(item.expires < datetime.now(UTC).date() for item in risk_acceptances):
+        raise ValueError("Expired risk acceptance")
+    active_acceptance: RiskAcceptance | None = None
+    accepted: list[RiskAcceptance] = []
     complete = evidence_complete and all(
         source.state is EvidenceSourceState.AVAILABLE for source in run.evidence_sources
     )
 
     def report(code: str, message: str, action: GateStatus) -> None:
         nonlocal status
+        # Exceptions only downgrade finding-specific vulnerability decisions, not failures.
+        if active_acceptance and code in {
+            "REACHABLE_KEV",
+            "REACHABLE_HIGH_EPSS",
+            "REACHABLE_FIX_AVAILABLE",
+            "REACHABILITY_UNKNOWN",
+            "NOT_REACHABLE_IN_SCOPE",
+        }:
+            action = GateStatus.WARN
+            if active_acceptance not in accepted:
+                accepted.append(active_acceptance)
+                reasons.append(
+                    DecisionReason(
+                        code="RISK_ACCEPTED",
+                        message=(
+                            f"{active_acceptance.finding_id}: accepted until "
+                            f"{active_acceptance.expires.isoformat()}: {active_acceptance.reason}"
+                        ),
+                    )
+                )
         reasons.append(DecisionReason(code=code, message=message))
         if action is GateStatus.BLOCK or status is GateStatus.PASS:
             status = action
@@ -81,6 +112,7 @@ def evaluate_gate(
 
     for item in findings:
         finding = item.finding
+        active_acceptance = acceptances.get(finding.finding_id)
         if finding.reachability.commit_sha != run.commit_sha:
             raise ValueError("Finding reachability commit differs from run commit")
         label = finding.finding_id
@@ -157,6 +189,7 @@ def evaluate_gate(
         status=status,
         reasons=reasons,
         findings=[item.finding for item in findings],
+        accepted_risks=accepted,
         run=run,
         evidence_complete=complete,
     )

@@ -202,10 +202,11 @@ tasks:
       - "Correction: the previous action relied on a placeholder CLI, installed the caller repository, used eval, masked failures, and did not upload a report. It now installs its own action source, accepts relative directory and optional commit inputs, safely passes arguments, uploads JSON, and propagates BLOCK and execution failures. Legacy repository input remains an alias. Validation: 19 offline action tests, including actual Bash execution for PASS, WARN, BLOCK, input error, and literal metacharacters; Ruff passed. No live GitHub Actions run was performed."
 
   - id: ARCH-04-08
-    state: Todo
+    state: In Review
     title: Support expiring CI risk acceptance with .riskignore
     description: Add repository-level .riskignore support for explicitly accepting individual findings that require human input or would otherwise block CI. Require each entry to identify the risk, give a reason, and include a valid expiry; reject missing, malformed, or expired expiries without suppressing the finding. Apply exceptions narrowly, preserve evidence and report accepted risks and their expiry in CI results, and leave unrelated findings and execution errors unaffected. Document the format, expiry semantics, and required human review protections for changes to .riskignore. Test valid, missing, invalid, and expired expiries, matching and nonmatching findings, and CI outcomes.
-    llm-comments: []
+    llm-comments:
+      - "Implemented .riskignore with exact finding IDs, required reasons and inclusive UTC expiry dates. Matching vulnerability decisions are downgraded to WARN and recorded with retained findings; unrelated findings, candidate errors and global incomplete-evidence failures remain enforced. Invalid, duplicate or expired entries fail explicitly. Local mode reads the project file; commit mode reads the committed file. Documentation requires independent security-owner review and branch protection. Validation: 80 offline policy, CI, CLI, parser and action tests; Ruff and mypy passed."
 
   - id: ARCH-04-04
     state: Done

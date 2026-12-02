@@ -1,6 +1,6 @@
 """Verify deterministic gate decisions independently of agent output."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -19,6 +19,7 @@ from riskoutpost.domain.models import (
     KevEvidence,
     ReachabilityEvidence,
     ReachabilityState,
+    RiskAcceptance,
     RunMetadata,
     ValidationState,
 )
@@ -180,3 +181,69 @@ def test_mismatched_commit_is_rejected() -> None:
     run = RUN.model_copy(update={"commit_sha": "b" * 40})
     with pytest.raises(ValueError, match="commit"):
         evaluate_gate(run, [PolicyFinding(finding=finding())], PARAMETERS, evidence_complete=True)
+
+
+def test_risk_acceptance_is_scoped_and_keeps_finding_evidence() -> None:
+    """Only the named finding is downgraded and its acceptance is reported."""
+    acceptance = RiskAcceptance(
+        finding_id="one",
+        reason="Temporary mitigation",
+        expires=(datetime.now(UTC) + timedelta(days=1)).date(),
+    )
+    one = PolicyFinding(finding=finding(kev=True), verified_fix_available=False)
+    two = PolicyFinding(
+        finding=finding(kev=True).model_copy(update={"finding_id": "two"}),
+        verified_fix_available=False,
+    )
+    accepted = evaluate_gate(
+        RUN, [one], PARAMETERS, evidence_complete=True, risk_acceptances=[acceptance]
+    )
+    assert accepted.status is GateStatus.WARN
+    assert accepted.accepted_risks == [acceptance]
+    assert accepted.findings == [one.finding]
+    assert "REACHABLE_KEV" in {reason.code for reason in accepted.reasons}
+    both = evaluate_gate(
+        RUN, [one, two], PARAMETERS, evidence_complete=True, risk_acceptances=[acceptance]
+    )
+    assert both.status is GateStatus.BLOCK
+    assert len(both.findings) == 2
+    unmatched = evaluate_gate(
+        RUN, [two], PARAMETERS, evidence_complete=True, risk_acceptances=[acceptance]
+    )
+    assert unmatched.status is GateStatus.BLOCK
+    assert unmatched.accepted_risks == []
+
+
+def test_risk_acceptance_does_not_override_invalid_candidate_or_source_failure() -> None:
+    """Exceptions cannot suppress invalid fixes or global incomplete-evidence failures."""
+    acceptance = RiskAcceptance(
+        finding_id="one",
+        reason="Mitigation",
+        expires=(datetime.now(UTC) + timedelta(days=1)).date(),
+    )
+    candidate = CandidateFix(target_version="2", registry_status=ValidationState.INVALID)
+    item = PolicyFinding(
+        finding=finding(kev=True).model_copy(update={"candidate_fix": candidate}),
+        verified_fix_available=False,
+        relies_on_candidate=True,
+    )
+    result = evaluate_gate(
+        RUN, [item], PARAMETERS, evidence_complete=True, risk_acceptances=[acceptance]
+    )
+    assert result.status is GateStatus.BLOCK
+    assert "CANDIDATE_INVALID" in {reason.code for reason in result.reasons}
+    strict = PARAMETERS.model_copy(update={"strict_unknown_evidence": True})
+    result = evaluate_gate(
+        RUN, [item], strict, evidence_complete=False, risk_acceptances=[acceptance]
+    )
+    assert result.status is GateStatus.BLOCK
+    assert "EVIDENCE_INCOMPLETE" in {reason.code for reason in result.reasons}
+
+
+def test_expired_acceptance_is_rejected_at_policy_boundary() -> None:
+    """Direct callers cannot bypass expiry validation."""
+    expired = RiskAcceptance(
+        finding_id="one", reason="old", expires=(datetime.now(UTC) - timedelta(days=1)).date()
+    )
+    with pytest.raises(ValueError, match="Expired"):
+        evaluate_gate(RUN, [], PARAMETERS, evidence_complete=True, risk_acceptances=[expired])

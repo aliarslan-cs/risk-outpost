@@ -24,6 +24,7 @@ from riskoutpost.domain.models import (
     GateStatus,
     ReachabilityEvidence,
     ReachabilityState,
+    RiskAcceptance,
     RunMetadata,
     ValidationState,
 )
@@ -52,6 +53,7 @@ def evaluate_ci(
     policy_version: str,
     analyzer_version: str,
     proposed: Sequence[ProposedCandidate] = (),
+    risk_acceptances: Sequence[RiskAcceptance] = (),
 ) -> CIDecision:
     """Evaluate a workflow recommendation against deterministic safety guardrails."""
     started_at = datetime.now(UTC)
@@ -301,7 +303,13 @@ def evaluate_ci(
         )
         for name in sorted(required_sources)
     ]
-    guardrail = evaluate_gate(run, policy_findings, parameters, evidence_complete=not errors)
+    guardrail = evaluate_gate(
+        run,
+        policy_findings,
+        parameters,
+        evidence_complete=not errors,
+        risk_acceptances=risk_acceptances,
+    )
     recommendation = evidence.recommendation
     if recommendation is None:
         return CIDecision(decision=guardrail)

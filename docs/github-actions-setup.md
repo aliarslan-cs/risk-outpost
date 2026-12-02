@@ -76,6 +76,8 @@ jobs:
 - Use `pull_request`, read-only permissions and no secrets for untrusted fork PRs.
 - Dependency names and versions are sent to intelligence providers. Reports may contain
   project paths and finding details; control access to artifacts and logs.
+- `.riskignore` can downgrade a named vulnerability decision; require security-owner
+  review and branch protection for changes. See [risk acceptance](../tests/README.md#accepting-an-individual-risk).
 
 ## Configuration
 

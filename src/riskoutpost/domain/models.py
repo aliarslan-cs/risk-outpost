@@ -1,5 +1,6 @@
 """Validated domain contracts shared by RiskOutpost workflows."""
 
+import re
 from datetime import date, datetime
 from enum import StrEnum
 from typing import Literal, Self
@@ -319,12 +320,31 @@ class DecisionReason(DomainModel):
     message: str = Field(min_length=1)
 
 
+class RiskAcceptance(DomainModel):
+    """Record a narrowly scoped, time-limited acceptance of one finding."""
+
+    finding_id: str = Field(min_length=1, max_length=1024)
+    reason: str = Field(min_length=1, max_length=2000)
+    expires: date
+
+    @field_validator("expires", mode="before")
+    @classmethod
+    def require_date(cls, value: object) -> object:
+        """Accept only a calendar date, not timestamps or numeric coercions."""
+        if type(value) is date or (
+            isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)
+        ):
+            return value
+        raise ValueError("expiry must be a YYYY-MM-DD date")
+
+
 class GateDecision(DomainModel):
     """Return a gate outcome with findings and evidence completeness."""
 
     status: GateStatus
     reasons: list[DecisionReason] = Field(default_factory=list)
     findings: list[Finding] = Field(default_factory=list)
+    accepted_risks: list[RiskAcceptance] = Field(default_factory=list)
     run: RunMetadata
     evidence_complete: bool
 

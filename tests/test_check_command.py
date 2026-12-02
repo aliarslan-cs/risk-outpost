@@ -246,3 +246,33 @@ def test_policy_file_can_block_incomplete_evidence(
     code, output = run_check([str(project), "--policy-file", str(policy), "--json"])
     assert code == 3
     assert json.loads(output)["decision"]["status"] == "BLOCK"
+
+
+def test_local_risk_acceptance_is_reported_without_hiding_evidence(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The CLI reports an accepted finding and retains its advisory evidence."""
+    (project / ".riskignore").write_text(
+        "risks:\n- finding_id: PyPI:example:1.0:GHSA-one\n"
+        "  reason: Temporary mitigation\n  expires: 2099-01-01\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        cli, "IntelligenceCache", lambda **_: FakeCache(advisories=[_advisory("GHSA-one")])
+    )
+    code, output = run_check([str(project), "--json"])
+    decision = json.loads(output)["decision"]
+    assert code == 0
+    assert decision["accepted_risks"][0]["reason"] == "Temporary mitigation"
+    assert decision["findings"][0]["advisory"]["advisory_id"] == "GHSA-one"
+
+
+def test_expired_riskignore_is_an_input_error(project: Path, offline_cache: None) -> None:
+    """An expired entry fails rather than suppressing any finding."""
+    (project / ".riskignore").write_text(
+        "risks:\n- finding_id: x\n  reason: old\n  expires: 2000-01-01\n",
+        encoding="utf-8",
+    )
+    code, output = run_check([str(project)])
+    assert code == 2
+    assert "expired" in output

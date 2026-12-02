@@ -38,6 +38,7 @@ from riskoutpost.domain.models import (
     KevEvidence,
     ReachabilityEvidence,
     ReachabilityState,
+    RiskAcceptance,
     ValidationState,
 )
 from riskoutpost.domain.policy import PolicyParameters
@@ -269,9 +270,11 @@ def test_advisory_without_cve_cannot_have_complete_intelligence() -> None:
     data.signals[0].advisory_id = "GHSA-123"
     result = run(data)
     assert result.status is GateStatus.WARN and not result.evidence_complete
-    assert {
-        source.provider for source in result.run.evidence_sources if source.error
-    } >= {"NVD", "EPSS", "KEV"}
+    assert {source.provider for source in result.run.evidence_sources if source.error} >= {
+        "NVD",
+        "EPSS",
+        "KEV",
+    }
 
 
 @pytest.mark.parametrize("status", ["failed", "omitted"])
@@ -363,6 +366,30 @@ def test_expired_kev_catalog_is_incomplete_even_with_fresh_cache() -> None:
 @pytest.mark.parametrize(("kev", "epss"), [(True, 0.01), (False, 0.11)])
 def test_reachable_exploitation_evidence_blocks(kev: bool, epss: float) -> None:
     assert run(evidence(kev=kev, epss=epss)).status is GateStatus.BLOCK
+
+
+def test_ci_evaluation_reports_accepted_reachable_finding() -> None:
+    """A valid exception downgrades one reachable finding and retains evidence."""
+    data = evidence(kev=True)
+    acceptance = RiskAcceptance(
+        finding_id="PyPI:example:1:CVE-2025-1234",
+        reason="Reviewed mitigation",
+        expires=(datetime.now(UTC) + timedelta(days=1)).date(),
+    )
+    decision = evaluate_ci(
+        repository="example",
+        commit_sha=COMMIT,
+        workflow=FakeWorkflow(data),
+        validators={"PyPI": InvalidValidator()},
+        parameters=PolicyParameters(epss_threshold=0.1),
+        policy_version="1",
+        analyzer_version="1",
+        risk_acceptances=[acceptance],
+    ).decision
+    assert decision.status is GateStatus.WARN
+    assert decision.accepted_risks == [acceptance]
+    assert decision.findings[0].kev is not None
+    assert decision.findings[0].kev.listed
 
 
 def test_non_reachable_warns_without_losing_completeness() -> None:

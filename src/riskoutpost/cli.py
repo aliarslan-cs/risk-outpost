@@ -28,6 +28,7 @@ from riskoutpost.local_ci import (
     inventory_at_commit,
     resolve_manifest,
 )
+from riskoutpost.riskignore import load_risk_acceptances
 from riskoutpost.settings import get_settings
 
 _EXIT_CODES = {GateStatus.PASS: 0, GateStatus.WARN: 0, GateStatus.BLOCK: 3}
@@ -118,6 +119,7 @@ def check_command(args: argparse.Namespace, output: TextIO = sys.stdout) -> int:
             manifest = resolve_manifest(repository, args.manifest)
             dependencies = inventory_dependencies(manifest, ecosystem=args.ecosystem)
         parameters = _policy_parameters(args.policy_file)
+        acceptances = load_risk_acceptances(repository, args.commit)
         proposals = _parse_proposed_versions(args.proposed)
         candidates = (
             build_proposed_candidates(
@@ -147,6 +149,7 @@ def check_command(args: argparse.Namespace, output: TextIO = sys.stdout) -> int:
         policy_version=POLICY_VERSION,
         analyzer_version=ANALYZER_VERSION,
         proposed=candidates,
+        risk_acceptances=acceptances,
     )
     result = decision.model_dump(mode="json")
     if args.json:
