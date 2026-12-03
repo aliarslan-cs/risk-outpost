@@ -26,3 +26,11 @@ def select_inventory(ecosystem: str) -> DependencyInventory:
 def inventory_dependencies(path: Path, *, ecosystem: str = "PyPI") -> list[DependencyRecord]:
     """Inventory a file using the selected ecosystem; default to PyPI for compatibility."""
     return select_inventory(ecosystem)(path)
+
+
+def inventory_with_parents(
+    path: Path, *, ecosystem: str = "PyPI"
+) -> tuple[list[DependencyRecord], dict[str, set[str]]]:
+    """Inventory dependencies and their parent edges for the selected ecosystem."""
+    select_inventory(ecosystem)
+    return python_inventory.inventory_with_parents(path)

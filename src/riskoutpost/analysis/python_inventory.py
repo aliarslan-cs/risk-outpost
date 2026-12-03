@@ -237,7 +237,9 @@ def _parse_requirements(path: Path) -> list[DependencyRecord]:
 
 
 def _lock_inventory(
-    path: Path, roots: list[tuple[Requirement, DependencyScope]]
+    path: Path,
+    roots: list[tuple[Requirement, DependencyScope]],
+    parents: dict[str, set[str]] | None = None,
 ) -> list[DependencyRecord]:
     """Walk a lockfile dependency graph from declared project dependencies."""
     data = _read_toml(path)
@@ -292,6 +294,8 @@ def _lock_inventory(
                     raise InventoryError(
                         f"{path}: conditional or sourced dependency of {name} is unsupported"
                     )
+                if parents is not None:
+                    parents.setdefault(canonicalize_name(child["name"]), set()).add(name)
                 walk(child["name"], scope, False)
                 if "version" in child and _version(child["version"], str(path)) != _version(
                     by_name[canonicalize_name(child["name"])].get("version"), str(path)
@@ -303,6 +307,8 @@ def _lock_inventory(
             for child, constraint in children.items():
                 if not isinstance(constraint, str):
                     raise InventoryError(f"{path}: conditional dependency {child} is unsupported")
+                if parents is not None:
+                    parents.setdefault(canonicalize_name(child), set()).add(name)
                 walk(child, scope, False)
                 version = _version(by_name[canonicalize_name(child)].get("version"), str(path))
                 if not _poetry_specifier(constraint, f"{path}: {name}.{child}").contains(
@@ -332,3 +338,12 @@ def inventory_dependencies(path: Path) -> list[DependencyRecord]:
         roots = _root_requirements(path.with_name("pyproject.toml"))
         return _lock_inventory(path, roots)
     raise InventoryError(f"{path}: unsupported dependency file")
+
+
+def inventory_with_parents(path: Path) -> tuple[list[DependencyRecord], dict[str, set[str]]]:
+    """Inventory dependencies and preserve parent edges from supported lockfiles."""
+    parents: dict[str, set[str]] = {}
+    if path.name in {"uv.lock", "poetry.lock"}:
+        roots = _root_requirements(path.with_name("pyproject.toml"))
+        return _lock_inventory(path, roots, parents), parents
+    return inventory_dependencies(path), parents

@@ -86,6 +86,24 @@ distribution, regardless of platform or project constraints. Pre-releases and
 development releases are excluded. It is not necessarily a fix. A failed
 lookup or absence of stable releases yields `null` and a stderr message without
 changing the gate decision. The CLI queries PyPI once per affected package.
+For each affected dependency, `dependency_paths` gives one shortest path from
+each direct project dependency. For indirect findings, the scanner tests the
+latest available direct upgrade by re-resolving project declarations without
+changing project files. For lockfiles, it resolves supported declarations from
+`pyproject.toml`; this is not a lockfile regeneration.
+`direct_dependency_name` identifies the project dependency to upgrade.
+`direct_dependency_proposed_fix_version` is set only when that resolution
+removes the indirect dependency or addresses all its interpretable fixes.
+`resolved_dependency_version` gives the resulting indirect version, or `null`
+if the dependency is removed or no upgrade was verified. For a direct finding,
+the path's proposal is the documented fix, not a simulated upgrade, and the
+resolved version is `null`. `covers_all_findings` is false when a retained
+dependency has any finding with no interpretable fix. A null proposal means the
+latest candidate could not be verified; older candidates are not tested.
+Hash-checked requirements cannot be simulated. Re-resolution does not verify
+deployment compatibility or check the upgraded graph for new vulnerabilities.
+Lockfile simulations reject uv resolution options and Poetry package sources
+that cannot be modeled.
 The report omits run metadata; unavailable source and lookup details are
 written to standard error. The `evidence_complete` field indicates incomplete
 evidence; the report omits its generic reason. The Python CI decision API
@@ -155,8 +173,9 @@ architecture and compatible platform tags. Run on the target platform (for
 example in a Linux container for a Linux deployment). It does not inspect or
 install the deployment environment. Unpinned versions, unpinned
 transitive dependencies, and environment markers can resolve differently in a
-deployment. The report marks inventory incomplete and warns when these
-assumptions apply; strict policy may block on incomplete inventory.
+deployment. These assumptions are logged as inventory warnings but do not
+change the gate status or evidence completeness. A pass applies to the
+resolved scan environment, not necessarily the installed deployment.
 
 ### Metadata and network limits
 

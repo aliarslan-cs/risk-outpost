@@ -5,9 +5,10 @@ import json
 import posixpath
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from email.parser import BytesParser
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Callable, Iterable, Iterator, Mapping, Sequence
 from urllib.parse import quote, urlsplit
 
@@ -31,7 +32,7 @@ from resolvelib import (
 from resolvelib.structs import RequirementInformation
 
 from riskoutpost.analysis.project_metadata import _MAX_TOTAL, SnapshotError, _fetch, _project_file
-from riskoutpost.analysis.python_inventory import InventoryError
+from riskoutpost.analysis.python_inventory import InventoryError, _read_toml, _root_requirements
 from riskoutpost.analysis.python_target import PythonTarget, python_target
 from riskoutpost.domain.models import DependencyRecord, DependencyScope
 
@@ -89,6 +90,7 @@ class RequirementsResult:
 
     dependencies: list[DependencyRecord]
     assumed: bool
+    parents: dict[str, set[str]] = field(default_factory=dict)
 
 
 def _include_path(parent: str, supplied: str) -> str:
@@ -371,14 +373,21 @@ class _Provider(AbstractProvider[_Requirement, _Candidate, str]):
             ):
                 raise RequirementsResolutionError(f"Invalid metadata digest for {filename}")
             wheel = _Wheel(
-                filename, remote_digest, download_url, yanked is not False,
-                requires_python, metadata_digest,
+                filename,
+                remote_digest,
+                download_url,
+                yanked is not False,
+                requires_python,
+                metadata_digest,
             )
             chosen.append((version, rank, wheel))
         # Prefer metadata-bearing artifacts only among equally ranked distributions.
         chosen.sort(
             key=lambda item: (
-                item[0], -item[1], item[2].metadata_digest is not None, item[2].filename
+                item[0],
+                -item[1],
+                item[2].metadata_digest is not None,
+                item[2].filename,
             ),
             reverse=True,
         )
@@ -517,9 +526,13 @@ class _Provider(AbstractProvider[_Requirement, _Candidate, str]):
 
 
 def resolve_requirements(
-    repository: Path, commit: str | None, manifest: str,
+    repository: Path,
+    commit: str | None,
+    manifest: str,
     target: PythonTarget | None = None,
     progress: Callable[[str], None] | None = None,
+    *,
+    upgrade: tuple[str, str] | None = None,
 ) -> RequirementsResult:
     """Resolve requirements and transitives without executing downloaded packages."""
     target = target or python_target(None)
@@ -528,6 +541,22 @@ def resolve_requirements(
     )
     if no_index:
         raise InventoryError("--no-index is unsupported; resolution requires PyPI metadata")
+    if upgrade is not None:
+        name, version = upgrade
+        if require_hashes:
+            raise InventoryError("Cannot simulate upgrades with requirements hash checking")
+        name = canonicalize_name(name)
+        if not any(canonicalize_name(item.requirement.name) == name for item in roots):
+            raise InventoryError(f"Upgrade target is not a direct dependency: {name}")
+        replacement: list[_Requirement] = []
+        for item in roots:
+            original = item.requirement
+            if canonicalize_name(original.name) == name:
+                extras = f"[{','.join(sorted(original.extras))}]" if original.extras else ""
+                replacement.append(_Requirement(Requirement(f"{original.name}{extras}=={version}")))
+            else:
+                replacement.append(item)
+        roots = replacement
     provider = _Provider(constraints, allow_prereleases, target, progress)
     try:
         result = Resolver(provider, BaseReporter()).resolve(roots, max_rounds=1000)
@@ -578,4 +607,44 @@ def resolve_requirements(
         or provider.has_markers
         or any(pins.get(name) != candidate.version for name, candidate in result.mapping.items())
     )
-    return RequirementsResult(dependencies, assumed)
+    parents: dict[str, set[str]] = {}
+    for name, criterion in result.criteria.items():
+        for information in criterion.information:
+            if information.parent is not None:
+                parents.setdefault(name, set()).add(information.parent.name)
+    return RequirementsResult(dependencies, assumed, parents)
+
+
+def resolve_lockfile_upgrade(
+    repository: Path,
+    commit: str | None,
+    manifest: str,
+    target: PythonTarget,
+    upgrade: tuple[str, str],
+) -> RequirementsResult:
+    """Re-resolve supported project declarations without modifying the lockfile."""
+    project = posixpath.join(posixpath.dirname(manifest), "pyproject.toml")
+    try:
+        content = _project_file(repository, commit, project)
+    except SnapshotError as exc:
+        raise InventoryError(f"Cannot read project manifest: {exc}") from exc
+    if content is None:
+        raise InventoryError("Lockfile requires an adjacent pyproject.toml")
+    with TemporaryDirectory(prefix="riskoutpost-upgrade-") as directory:
+        root = Path(directory)
+        project_path = root / "pyproject.toml"
+        project_path.write_bytes(content)
+        declarations = _root_requirements(project_path)
+        tool = _read_toml(project_path).get("tool", {})
+        uv_options = set(tool.get("uv", {})) - {"managed", "package"}
+        if uv_options:
+            raise InventoryError(
+                "Cannot simulate uv configuration: " + ", ".join(sorted(uv_options))
+            )
+        if tool.get("poetry", {}).get("source"):
+            raise InventoryError("Cannot simulate Poetry package sources")
+        requirements = root / "requirements.txt"
+        requirements.write_text(
+            "".join(f"{requirement}\n" for requirement, _ in declarations), encoding="utf-8"
+        )
+        return resolve_requirements(root, None, "requirements.txt", target, upgrade=upgrade)

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -12,6 +13,7 @@ from riskoutpost.analysis.python_inventory import InventoryError
 from riskoutpost.analysis.python_target import python_target
 from riskoutpost.analysis.requirements_resolution import (
     RequirementsResolutionError,
+    resolve_lockfile_upgrade,
     resolve_requirements,
 )
 
@@ -61,6 +63,7 @@ def index(monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, list[dict]], list[
         ("child>=1", "optional; extra == 'feature'", "windows-only; sys_platform == 'win32'"),
         extras=("feature",),
     )
+    publish("root", "2.0", ("child>=2",), extras=("feature",))
     publish("child", "1.0")
     publish("child", "2.0")
     publish("optional", "1.0", sdist=True)
@@ -92,9 +95,85 @@ def test_recursive_resolution_uses_sidecars_and_extras(
     assert versions["optional"] == "1.0"
     assert next(item for item in result.dependencies if item.name == "root").is_direct
     assert not next(item for item in result.dependencies if item.name == "child").is_direct
+    assert result.parents["child"] == {"root"}
+    assert result.parents["optional"] == {"root"}
     assert all(
         url.startswith("https://pypi.org/simple/") or url.endswith(".metadata") for url in index[1]
     )
+
+
+def test_upgrade_simulation_changes_only_the_requested_root(
+    tmp_path: Path, index: tuple[dict[str, list[dict]], list[str]]
+) -> None:
+    """Resolve a candidate root upgrade without editing the project's requirements."""
+    manifest = tmp_path / "requirements.txt"
+    original = "root[feature]==1.0\n"
+    manifest.write_text(original, encoding="utf-8")
+    result = resolve_requirements(tmp_path, None, "requirements.txt", upgrade=("root", "2.0"))
+    assert {item.name: item.version for item in result.dependencies} == {
+        "root": "2.0",
+        "child": "2.0",
+    }
+    assert result.parents["child"] == {"root"}
+    assert manifest.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize("lock_name", ["uv.lock", "poetry.lock"])
+def test_lockfile_upgrade_simulation_preserves_project_declarations(
+    tmp_path: Path, index: tuple[dict[str, list[dict]], list[str]], lock_name: str
+) -> None:
+    """Re-resolve an upgraded root without changing the project's TOML or lockfile."""
+    project = tmp_path / "pyproject.toml"
+    original = '[project]\nname = "app"\nversion = "1"\ndependencies = ["root==1.0"]\n'
+    project.write_text(original, encoding="utf-8")
+    lock = tmp_path / lock_name
+    lock.write_text("version = 1\n", encoding="utf-8")
+
+    result = resolve_lockfile_upgrade(
+        tmp_path, None, lock_name, python_target("3.12"), ("root", "2.0")
+    )
+
+    assert {item.name: item.version for item in result.dependencies} == {
+        "root": "2.0",
+        "child": "2.0",
+    }
+    assert project.read_text(encoding="utf-8") == original
+    assert lock.read_text(encoding="utf-8") == "version = 1\n"
+
+
+def test_lockfile_upgrade_rejects_unmodeled_constraints(tmp_path: Path) -> None:
+    """Do not propose upgrades while ignoring uv-specific constraints."""
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\ndependencies = ["root==1"]\n[tool.uv]\nconstraint-dependencies = ["child<2"]\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(InventoryError, match="constraint-dependencies"):
+        resolve_lockfile_upgrade(tmp_path, None, "uv.lock", python_target("3.12"), ("root", "2"))
+
+
+def test_lockfile_upgrade_uses_committed_project(
+    tmp_path: Path, index: tuple[dict[str, list[dict]], list[str]]
+) -> None:
+    """Resolve the manifest from the selected commit rather than the worktree."""
+    project = tmp_path / "pyproject.toml"
+    project.write_text('[project]\ndependencies = ["root==1"]\n', encoding="utf-8")
+    for args in (
+        ["init", "-q"],
+        ["add", "pyproject.toml"],
+        ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "test"],
+    ):
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True)
+    commit = subprocess.check_output(
+        ["git", "-C", str(tmp_path), "rev-parse", "HEAD"], text=True
+    ).strip()
+    project.write_text('[project]\ndependencies = ["other==1"]\n', encoding="utf-8")
+
+    result = resolve_lockfile_upgrade(
+        tmp_path, commit, "uv.lock", python_target("3.12"), ("root", "2.0")
+    )
+
+    assert {item.name for item in result.dependencies} == {"root", "child"}
+    assert project.read_text(encoding="utf-8") == '[project]\ndependencies = ["other==1"]\n'
 
 
 @pytest.mark.parametrize("value", ["--no-index", "--index-url https://example.invalid/simple"])

@@ -13,7 +13,10 @@ import pytest
 from riskoutpost import cli
 from riskoutpost.analysis.inventory import inventory_dependencies
 from riskoutpost.analysis.python_target import PythonTarget
-from riskoutpost.analysis.requirements_resolution import RequirementsResult
+from riskoutpost.analysis.requirements_resolution import (
+    RequirementsResolutionError,
+    RequirementsResult,
+)
 from riskoutpost.cli import check_command, create_parser
 from riskoutpost.domain.models import (
     AdvisoryEvidence,
@@ -230,13 +233,11 @@ def test_provider_failure_downgrades_to_warn(
     assert "osv unavailable" in stderr
 
 
-def test_inventory_failure_details_are_logged_not_reported(
+def test_inventory_assumptions_are_logged_without_affecting_pass(
     project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Retain the incomplete warning while moving inventory details to stderr."""
-    dependency = DependencyRecord(
-        name="example", ecosystem="PyPI", version="1.0", is_direct=True
-    )
+    """Log resolution assumptions without treating a successful inventory as unavailable."""
+    dependency = DependencyRecord(name="example", ecosystem="PyPI", version="1.0", is_direct=True)
     monkeypatch.setattr(
         cli, "resolve_requirements", lambda *args, **kwargs: RequirementsResult([dependency], True)
     )
@@ -246,20 +247,81 @@ def test_inventory_failure_details_are_logged_not_reported(
 
     decision = json.loads(output)["decision"]
     assert code == 0
-    assert decision["status"] == "WARN"
-    assert not decision["evidence_complete"]
+    assert decision["status"] == "PASS"
+    assert decision["evidence_complete"]
     assert decision["reasons"] == []
     assert "scanner environment" not in output
-    assert "scanner environment" in capsys.readouterr().err
+    assert "Inventory warning: Requirements were resolved for the scanner environment" in (
+        capsys.readouterr().err
+    )
 
 
-def test_incomplete_evidence_does_not_hide_vulnerability_reasons(
+@pytest.mark.parametrize(
+    ("version", "target", "patch_assumed"),
+    [("3.12", "3.12.0", True), ("3.12.7", "3.12.7", False)],
+)
+def test_target_version_logs_inventory_warning(
+    project: Path,
+    offline_cache: None,
+    capsys: pytest.CaptureFixture[str],
+    version: str,
+    target: str,
+    patch_assumed: bool,
+) -> None:
+    """Distinguish target assumptions from an unavailable inventory."""
+    code, output = run_check([str(project), "--python-version", version, "--json"])
+
+    assert code == 0
+    decision = json.loads(output)["decision"]
+    assert decision["status"] == "PASS"
+    assert decision["evidence_complete"]
+    stderr = capsys.readouterr().err
+    assert f"Inventory warning: Scan targets CPython {target}" in stderr
+    assert (
+        "using the scanner's operating system and architecture, "
+        "which may differ from the deployment."
+    ) in stderr
+    assert "inventory unavailable" not in stderr
+    assert ("patch version 0 was assumed" in stderr) is patch_assumed
+
+
+@pytest.mark.parametrize("provider_fails", [False, True])
+def test_inventory_assumptions_preserve_strict_evidence_policy(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    provider_fails: bool,
+) -> None:
+    """Keep actual provider failures blocking while logging both inventory assumptions."""
+    dependency = DependencyRecord(name="example", ecosystem="PyPI", version="1", is_direct=True)
+    monkeypatch.setattr(
+        cli, "resolve_requirements", lambda *args, **kwargs: RequirementsResult([dependency], True)
+    )
+    monkeypatch.setattr(
+        cli, "IntelligenceCache", lambda **_: FakeCache(osv_fails=provider_fails)
+    )
+    policy = project / "policy.yaml"
+    policy.write_text("strict_unknown_evidence: true\n", encoding="utf-8")
+
+    code, output = run_check(
+        [str(project), "--python-version", "3.12.0", "--policy-file", str(policy), "--json"]
+    )
+
+    decision = json.loads(output)["decision"]
+    assert code == (3 if provider_fails else 0)
+    assert decision["status"] == ("BLOCK" if provider_fails else "PASS")
+    assert decision["evidence_complete"] is not provider_fails
+    stderr = capsys.readouterr().err
+    assert "Inventory warning: Requirements were resolved" in stderr
+    assert "Inventory warning: Scan targets CPython 3.12.0" in stderr
+    assert ("OSV unavailable" in stderr) is provider_fails
+
+
+def test_inventory_assumptions_do_not_hide_vulnerability_reasons(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Keep actionable vulnerability reasons when inventory evidence is incomplete."""
-    dependency = DependencyRecord(
-        name="example", ecosystem="PyPI", version="1.0", is_direct=True
-    )
+    """Keep blocking vulnerability reasons when inventory assumptions are present."""
+    dependency = DependencyRecord(name="example", ecosystem="PyPI", version="1.0", is_direct=True)
     monkeypatch.setattr(
         cli, "resolve_requirements", lambda *args, **kwargs: RequirementsResult([dependency], True)
     )
@@ -270,7 +332,7 @@ def test_incomplete_evidence_does_not_hide_vulnerability_reasons(
 
     decision = json.loads(output)["decision"]
     assert code == 3
-    assert not decision["evidence_complete"]
+    assert decision["evidence_complete"]
     assert [reason["code"] for reason in decision["reasons"]] == ["FIX_AVAILABLE"]
     assert decision["dependencies"][0]["dependency"]["proposed_fix_version"] == "2.0"
     assert decision["dependencies"][0]["dependency"]["proposed_fix_covers_all_findings"] is True
@@ -305,6 +367,158 @@ def test_json_marks_a_fix_as_partial_when_an_advisory_has_no_fix(
     assert code == 3
     assert dependency["proposed_fix_version"] == "2.0"
     assert dependency["proposed_fix_covers_all_findings"] is False
+
+
+@pytest.mark.parametrize("outcome", ["fixed", "partial", "removed", "unavailable", "lookup"])
+def test_indirect_finding_reports_paths_and_verified_direct_upgrade(
+    project: Path, monkeypatch: pytest.MonkeyPatch, outcome: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Trace shared transitives and only propose root upgrades that resolve the finding."""
+    roots = [
+        DependencyRecord(name="first", ecosystem="PyPI", version="1", is_direct=True),
+        DependencyRecord(name="second", ecosystem="PyPI", version="1", is_direct=True),
+    ]
+    child = DependencyRecord(name="child", ecosystem="PyPI", version="1", is_direct=False)
+    parents = {"child": {"first", "second"}}
+    simulated: list[str] = []
+
+    def resolve(
+        repository: Path,
+        commit: str | None,
+        manifest: str,
+        target: PythonTarget | None = None,
+        progress: Callable[[str], None] | None = None,
+        *,
+        upgrade: tuple[str, str] | None = None,
+    ) -> RequirementsResult:
+        """Return the inventory or one simulated direct upgrade."""
+        if upgrade is None:
+            return RequirementsResult([*roots, child], False, parents)
+        simulated.append(upgrade[0])
+        if upgrade[0] == "second" and outcome == "unavailable":
+            raise RequirementsResolutionError("metadata unavailable")
+        if upgrade[0] == "second" and outcome == "removed":
+            return RequirementsResult(roots, False)
+        version = "2" if upgrade[0] == "second" else "1"
+        changed = child.model_copy(update={"version": version})
+        return RequirementsResult([*roots, changed], False, parents)
+
+    class ChildCache(FakeCache):
+        """Return a fixable advisory only for the transitive dependency."""
+
+        def query_advisories(
+            self, dependency: DependencyRecord
+        ) -> CachedResult[list[AdvisoryEvidence]]:
+            """Produce advisory evidence for the selected package."""
+            advisory = _advisory("GHSA-child").model_copy(update={"fixed_versions": ["2"]})
+            self._advisories = (
+                [advisory, _advisory("GHSA-unfixed")]
+                if dependency.name == "child" and outcome == "partial"
+                else [advisory]
+                if dependency.name == "child"
+                else []
+            )
+            return super().query_advisories(dependency)
+
+    monkeypatch.setattr(cli, "resolve_requirements", resolve)
+    monkeypatch.setattr(cli, "IntelligenceCache", lambda **_: ChildCache())
+    if outcome == "lookup":
+
+        def latest(self: pypi.PyPIRegistry, name: str) -> str:
+            """Fail the second root's registry lookup explicitly."""
+            if name == "second":
+                raise pypi.PyPIError("registry unavailable")
+            return "3.0"
+
+        monkeypatch.setattr(cli.PyPIRegistry, "latest_available_version", latest)
+    code, output = run_check([str(project), "--json"])
+
+    dependency = json.loads(output)["decision"]["dependencies"][0]["dependency"]
+    paths = dependency["dependency_paths"]
+    assert code == 3
+    assert [[item["name"] for item in entry["path"]] for entry in paths] == [
+        ["first", "child"],
+        ["second", "child"],
+    ]
+    assert [entry["direct_dependency_name"] for entry in paths] == ["first", "second"]
+    assert paths[0]["direct_dependency_proposed_fix_version"] is None
+    assert paths[1]["direct_dependency_proposed_fix_version"] == (
+        None if outcome in {"unavailable", "lookup"} else "3.0"
+    )
+    assert paths[1]["resolved_dependency_version"] == (
+        "2" if outcome in {"fixed", "partial"} else None
+    )
+    assert paths[1]["covers_all_findings"] is (outcome in {"fixed", "removed"})
+    if outcome == "unavailable":
+        assert "metadata unavailable" in capsys.readouterr().err
+    if outcome == "lookup":
+        stderr = capsys.readouterr().err
+        assert "registry unavailable" in stderr
+        assert "No newer direct release available to verify for second" not in stderr
+    assert simulated == (["first"] if outcome == "lookup" else ["first", "second"])
+
+
+def test_dependency_paths_find_shortest_routes_through_cycles() -> None:
+    """Trace each direct root without looping through cyclic dependencies."""
+    dependencies = [
+        DependencyRecord(name=name, ecosystem="PyPI", version="1", is_direct=name in {"a", "b"})
+        for name in ("a", "b", "middle", "child")
+    ]
+    parents = {"child": {"a", "middle"}, "middle": {"b", "child"}}
+    paths = cli._dependency_paths("child", dependencies, parents)
+    assert [[item.name for item in path] for path in paths] == [
+        ["a", "child"],
+        ["b", "middle", "child"],
+    ]
+
+
+@pytest.mark.parametrize("lock_name", ["uv.lock", "poetry.lock"])
+def test_lockfile_indirect_finding_uses_project_upgrade_simulation(
+    project: Path, monkeypatch: pytest.MonkeyPatch, lock_name: str
+) -> None:
+    """Use the lockfile upgrade simulation for an indirect finding."""
+    root = DependencyRecord(name="root", ecosystem="PyPI", version="1", is_direct=True)
+    child = DependencyRecord(name="child", ecosystem="PyPI", version="1", is_direct=False)
+    monkeypatch.setattr(cli, "resolve_manifest", lambda *args: project / lock_name)
+    monkeypatch.setattr(
+        cli, "inventory_with_parents", lambda *args, **kwargs: ([root, child], {"child": {"root"}})
+    )
+    calls: list[tuple[str, str]] = []
+
+    def simulate(
+        repository: Path,
+        commit: str | None,
+        manifest: str,
+        target: PythonTarget,
+        upgrade: tuple[str, str],
+    ) -> RequirementsResult:
+        """Return a fixed indirect dependency for the candidate upgrade."""
+        assert manifest == lock_name
+        calls.append(upgrade)
+        return RequirementsResult([root, child.model_copy(update={"version": "2"})], False)
+
+    class ChildCache(FakeCache):
+        """Return a fixed advisory for the indirect dependency."""
+
+        def query_advisories(
+            self, dependency: DependencyRecord
+        ) -> CachedResult[list[AdvisoryEvidence]]:
+            """Produce advisory evidence for the selected package."""
+            self._advisories = (
+                [_advisory("GHSA-child").model_copy(update={"fixed_versions": ["2"]})]
+                if dependency.name == "child"
+                else []
+            )
+            return super().query_advisories(dependency)
+
+    monkeypatch.setattr(cli, "resolve_lockfile_upgrade", simulate)
+    monkeypatch.setattr(cli, "IntelligenceCache", lambda **_: ChildCache())
+    code, output = run_check([str(project), "--json"])
+    path = json.loads(output)["decision"]["dependencies"][0]["dependency"]["dependency_paths"][0]
+    assert code == 3
+    assert path["direct_dependency_proposed_fix_version"] == "3.0"
+    assert path["resolved_dependency_version"] == "2"
+    assert calls == [("root", "3.0")]
 
 
 def test_json_groups_findings_by_dependency_and_version(

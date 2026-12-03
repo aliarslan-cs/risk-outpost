@@ -4,23 +4,37 @@ import argparse
 import json
 import re
 import sys
+from collections import deque
 from pathlib import Path
 from typing import Any, TextIO
 
 import yaml  # type: ignore[import-untyped]
 from packaging.utils import canonicalize_name
+from packaging.version import Version
 
-from riskoutpost.analysis.inventory import inventory_dependencies
-from riskoutpost.analysis.python_target import python_target
-from riskoutpost.analysis.python_version_validation import PyPICandidateVersionValidator
+from riskoutpost.analysis.inventory import inventory_with_parents
+from riskoutpost.analysis.python_inventory import InventoryError
+from riskoutpost.analysis.python_target import PythonTarget, python_target
+from riskoutpost.analysis.python_version_validation import (
+    PyPICandidateVersionValidator,
+    advisory_version_status,
+)
 from riskoutpost.analysis.requirements_resolution import (
     RequirementsResolutionError,
+    RequirementsResult,
+    resolve_lockfile_upgrade,
     resolve_requirements,
 )
 from riskoutpost.ci import evaluate_ci
 from riskoutpost.domain.ci import CIDecision
-from riskoutpost.domain.models import EvidenceSourceState, Finding, GateStatus
-from riskoutpost.domain.policy import PolicyParameters, proposed_fix_version
+from riskoutpost.domain.models import (
+    DependencyRecord,
+    EvidenceSourceState,
+    Finding,
+    GateStatus,
+    ValidationState,
+)
+from riskoutpost.domain.policy import PolicyParameters, documented_fixes, proposed_fix_version
 from riskoutpost.intelligence.cache import IntelligenceCache
 from riskoutpost.intelligence.pypi import PyPIError, PyPIRegistry
 from riskoutpost.local_ci import (
@@ -83,7 +97,41 @@ def _format_human_readable(decision_dict: dict) -> str:
     return "\n".join(lines)
 
 
-def _json_report(decision: CIDecision, registry: PyPIRegistry | None) -> dict[str, Any]:
+def _dependency_paths(
+    target: str, dependencies: list[DependencyRecord], parents: dict[str, set[str]]
+) -> list[list[DependencyRecord]]:
+    """Find one shortest dependency path from each direct root to a package."""
+    inventory: dict[str, DependencyRecord] = {
+        canonicalize_name(item.name): item for item in dependencies
+    }
+    pending: deque[tuple[str, list[str]]] = deque([(target, [target])])
+    seen: set[str] = set()
+    paths: list[list[DependencyRecord]] = []
+    while pending:
+        name, path = pending.popleft()
+        if name in seen:
+            continue
+        seen.add(name)
+        if name not in inventory:
+            raise ValueError(f"Dependency graph references a missing package: {name}")
+        if inventory[name].is_direct:
+            paths.append([inventory[item] for item in reversed(path)])
+        for parent in sorted(parents.get(name, set())):
+            if parent not in seen:
+                pending.append((parent, [*path, parent]))
+    return paths
+
+
+def _json_report(
+    decision: CIDecision,
+    registry: PyPIRegistry | None,
+    dependencies: list[DependencyRecord],
+    parents: dict[str, set[str]],
+    repository: Path,
+    commit: str | None,
+    manifest: str,
+    target: PythonTarget,
+) -> dict[str, Any]:
     """Group findings and omit detailed run and failure data from the report."""
     report = decision.model_dump(mode="json", exclude={"decision": {"run", "findings"}})
     groups: dict[tuple[str, str, str], list[Finding]] = {}
@@ -94,21 +142,105 @@ def _json_report(decision: CIDecision, registry: PyPIRegistry | None) -> dict[st
     report["schema_version"] = "3.0"
     grouped_report: list[dict[str, Any]] = []
     latest_versions: dict[str, str | None] = {}
+    upgrades: dict[str, RequirementsResult | None] = {}
+
+    def latest(name: str) -> str | None:
+        """Look up each package's latest stable release once per report."""
+        name = canonicalize_name(name)
+        if name not in latest_versions:
+            if registry is None:
+                return None
+            _progress(f"Looking up latest available PyPI release: {name}")
+            try:
+                latest_versions[name] = registry.latest_available_version(name)
+            except PyPIError as exc:
+                _progress(f"PyPI latest version lookup failed for {name}: {exc}")
+                latest_versions[name] = None
+        return latest_versions[name]
+
+    def root_fix(
+        path: list[DependencyRecord], findings: list[Finding]
+    ) -> tuple[str | None, bool, str | None]:
+        """Resolve the latest direct upgrade and check the affected dependency."""
+        root = path[0]
+        if len(path) == 1:
+            version, covers_all = proposed_fix_version(findings)
+            return version, covers_all, None
+        if registry is None:
+            return None, False, None
+        candidate = latest(root.name)
+        if candidate is None:
+            return None, False, None
+        if Version(candidate) <= Version(root.version):
+            _progress(f"No newer direct release available to verify for {root.name}")
+            return None, False, None
+        key = canonicalize_name(root.name)
+        if key not in upgrades:
+            _progress(f"Checking direct upgrade: {root.name} {candidate}")
+            try:
+                if Path(manifest).name in {"uv.lock", "poetry.lock"}:
+                    upgrades[key] = resolve_lockfile_upgrade(
+                        repository, commit, manifest, target, (root.name, candidate)
+                    )
+                else:
+                    upgrades[key] = resolve_requirements(
+                        repository, commit, manifest, target, upgrade=(root.name, candidate)
+                    )
+            except (InventoryError, RequirementsResolutionError) as exc:
+                _progress(f"Cannot resolve direct upgrade {root.name} {candidate}: {exc}")
+                upgrades[key] = None
+        resolved = upgrades[key]
+        if resolved is None:
+            return None, False, None
+        vulnerable = next(
+            (item for item in resolved.dependencies if item.name == path[-1].name), None
+        )
+        if vulnerable is None:
+            return candidate, True, None
+        fixed = [(finding, documented_fixes(finding)[0]) for finding in findings]
+        fixable = [(finding, versions) for finding, versions in fixed if versions]
+        if not fixable:
+            _progress(f"No documented fix can be verified for {path[-1].name} via {root.name}")
+            return None, False, None
+        selected = Version(vulnerable.version)
+        if all(
+            (
+                advisory_version_status(finding.advisory, selected)[0] is ValidationState.VALID
+                if finding.advisory.affected_ranges
+                else str(selected) in versions
+            )
+            for finding, versions in fixable
+        ):
+            return candidate, len(fixable) == len(findings), vulnerable.version
+        _progress(
+            f"Direct upgrade {root.name} {candidate} does not resolve known fixes for "
+            f"{path[-1].name}"
+        )
+        return None, False, None
+
     for findings in groups.values():
         dependency_report = findings[0].dependency.model_dump(mode="json")
         version, covers_all = proposed_fix_version(findings)
         dependency_report["proposed_fix_version"] = version
         dependency_report["proposed_fix_covers_all_findings"] = covers_all
+        paths = _dependency_paths(
+            canonicalize_name(findings[0].dependency.name), dependencies, parents
+        )
+        dependency_report["dependency_paths"] = []
+        for path in paths:
+            direct_fix, covers_findings, resolved_version = root_fix(path, findings)
+            dependency_report["dependency_paths"].append(
+                {
+                    "path": [{"name": item.name, "version": item.version} for item in path],
+                    "direct_dependency_name": path[0].name,
+                    "direct_dependency_proposed_fix_version": direct_fix,
+                    "resolved_dependency_version": resolved_version,
+                    "covers_all_findings": covers_findings,
+                }
+            )
         if registry is not None:
             name = canonicalize_name(findings[0].dependency.name)
-            if name not in latest_versions:
-                _progress(f"Looking up latest available PyPI release: {name}")
-                try:
-                    latest_versions[name] = registry.latest_available_version(name)
-                except PyPIError as exc:
-                    _progress(f"PyPI latest version lookup failed for {name}: {exc}")
-                    latest_versions[name] = None
-            dependency_report["latest_available_version"] = latest_versions[name]
+            dependency_report["latest_available_version"] = latest(name)
         grouped_report.append(
             {
                 "dependency": dependency_report,
@@ -152,7 +284,7 @@ def _progress(message: str) -> None:
 
 
 def _log_evidence_failures(decision: CIDecision) -> None:
-    """Write unavailable source and lookup details to stderr."""
+    """Write unavailable source details to stderr."""
     for source in decision.decision.run.evidence_sources:
         if source.state is EvidenceSourceState.UNAVAILABLE:
             _progress(f"{source.provider} unavailable: {source.error}")
@@ -184,30 +316,35 @@ def check_command(args: argparse.Namespace, output: TextIO = sys.stdout) -> int:
         parameters = _policy_parameters(args.policy_file)
         acceptances = load_risk_acceptances(repository, args.commit)
         proposals = _parse_proposed_versions(args.proposed)
-        inventory_warning = None
+        inventory_warnings: list[str] = []
+        parents: dict[str, set[str]] = {}
         if Path(selected).suffix.casefold() in {".txt", ".in"}:
             _progress(f"Resolving requirements for Python {target.version} on this platform")
             resolved = resolve_requirements(
                 repository, args.commit, selected, target, progress=_progress
             )
             dependencies = resolved.dependencies
+            parents = resolved.parents
             if resolved.assumed:
-                inventory_warning = (
+                inventory_warnings.append(
                     "Requirements were resolved for the scanner environment; selected versions "
                     "may differ from the installed deployment."
                 )
         elif args.commit:
             dependencies = inventory_at_commit(
-                repository, args.commit, args.manifest, args.ecosystem
+                repository, args.commit, args.manifest, args.ecosystem, parents=parents
             )
         else:
-            dependencies = inventory_dependencies(repository / selected, ecosystem=args.ecosystem)
+            dependencies, parents = inventory_with_parents(
+                repository / selected, ecosystem=args.ecosystem
+            )
         _progress(f"Resolved {len(dependencies)} dependencies")
         if args.python_version:
-            inventory_warning = (
-                f"Scan targets CPython {target.version} on the scanner's platform, "
-                "which was not verified against the installed deployment"
-                + ("; patch version 0 was assumed" if target.patch_assumed else "")
+            inventory_warnings.append(
+                f"Scan targets CPython {target.version}"
+                + (" (patch version 0 was assumed)" if target.patch_assumed else "")
+                + " using the scanner's operating system and architecture, "
+                "which may differ from the deployment"
                 + "."
             )
         candidates = (
@@ -230,7 +367,6 @@ def check_command(args: argparse.Namespace, output: TextIO = sys.stdout) -> int:
         repository=repository,
         dependencies=dependencies,
         cache=IntelligenceCache(),
-        inventory_warning=inventory_warning,
         progress=_progress,
     )
     registry = PyPIRegistry()
@@ -245,8 +381,19 @@ def check_command(args: argparse.Namespace, output: TextIO = sys.stdout) -> int:
         proposed=candidates,
         risk_acceptances=acceptances,
     )
+    for warning in inventory_warnings:
+        _progress(f"Inventory warning: {warning}")
     _log_evidence_failures(decision)
-    result = _json_report(decision, registry if args.json else None)
+    result = _json_report(
+        decision,
+        registry if args.json else None,
+        dependencies,
+        parents,
+        repository,
+        args.commit,
+        selected,
+        target,
+    )
     _progress(f"Evaluation complete: {decision.decision.status.value}")
     if args.json:
         output.write(json.dumps(result, indent=2) + "\n")

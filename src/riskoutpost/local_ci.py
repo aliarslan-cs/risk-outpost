@@ -10,7 +10,7 @@ from typing import TypeVar
 from packaging.utils import canonicalize_name
 
 from riskoutpost.analysis.git_access import _git, _GitError
-from riskoutpost.analysis.inventory import inventory_dependencies
+from riskoutpost.analysis.inventory import inventory_dependencies, inventory_with_parents
 from riskoutpost.domain.ci import (
     AdvisoryLookup,
     CIEvidence,
@@ -101,7 +101,12 @@ def resolve_manifest_at_commit(repository: Path, commit_sha: str, manifest: str 
 
 
 def inventory_at_commit(
-    repository: Path, commit_sha: str, manifest: str | None, ecosystem: str
+    repository: Path,
+    commit_sha: str,
+    manifest: str | None,
+    ecosystem: str,
+    *,
+    parents: dict[str, set[str]] | None = None,
 ) -> list[DependencyRecord]:
     """Inventory only manifest blobs from the specified commit."""
     root = repository.resolve(strict=True)
@@ -117,7 +122,12 @@ def inventory_at_commit(
             for item in names:
                 content = _git(root, "cat-file", "blob", entries[item], limit=8 * 1024 * 1024)
                 (Path(directory) / Path(item).name).write_bytes(content)
-            return inventory_dependencies(Path(directory) / name, ecosystem=ecosystem)
+            path = Path(directory) / name
+            if parents is None:
+                return inventory_dependencies(path, ecosystem=ecosystem)
+            dependencies, found_parents = inventory_with_parents(path, ecosystem=ecosystem)
+            parents.update(found_parents)
+            return dependencies
     except _GitError as exc:
         raise ValueError("Cannot read committed manifest") from exc
 
@@ -160,14 +170,12 @@ class LocalCIEvidenceWorkflow:
         repository: Path,
         dependencies: list[DependencyRecord],
         cache: IntelligenceCache,
-        inventory_warning: str | None = None,
         progress: Callable[[str], None] | None = None,
     ) -> None:
         """Bind the workflow to one checkout, manifest, and provider set."""
         self._repository = repository
         self._dependencies = dependencies
         self._cache = cache
-        self._inventory_warning = inventory_warning
         self._progress = progress
 
     def collect(self, repository: str, commit_sha: str | None) -> CIEvidence:
@@ -181,8 +189,6 @@ class LocalCIEvidenceWorkflow:
         advisory_lookups: list[AdvisoryLookup] = []
         dependencies = self._dependencies
         observed["inventory"] = now
-        if self._inventory_warning is not None:
-            errors["inventory"] = self._inventory_warning
 
         for index, dependency in enumerate(dependencies or []):
             if self._progress is not None:
@@ -190,9 +196,7 @@ class LocalCIEvidenceWorkflow:
                     f"Checking advisories {index + 1}/{len(dependencies)}: "
                     f"{dependency.name} {dependency.version}"
                 )
-            advisories = self._collect_dependency(
-                dependency, now, observed, lookups
-            )
+            advisories = self._collect_dependency(dependency, now, observed, lookups)
             advisory_lookups.append(AdvisoryLookup(dependency=dependency, advisories=advisories))
 
         return CIEvidence(
@@ -254,6 +258,7 @@ class LocalCIEvidenceWorkflow:
             ),
         )
         return status, cached
+
 
 def build_proposed_candidates(
     dependencies: list[DependencyRecord],

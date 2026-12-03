@@ -9,6 +9,7 @@ from riskoutpost.analysis.inventory import (
     InventoryError,
     UnsupportedEcosystemError,
     inventory_dependencies,
+    inventory_with_parents,
 )
 from riskoutpost.analysis.python_inventory import inventory_dependencies as python_inventory
 from riskoutpost.domain.models import DependencyRecord, DependencyScope
@@ -133,6 +134,8 @@ dependencies = [{ name = "urllib3" }]
     assert records["pytest"].scope is DependencyScope.TEST
     assert records["urllib3"].scope is DependencyScope.RUNTIME
     assert not records["urllib3"].is_direct
+    _, parents = inventory_with_parents(lock)
+    assert parents["urllib3"] == {"requests", "pytest"}
 
 
 def test_poetry_lock_resolves_legacy_manifest_and_transitives(tmp_path: Path) -> None:
@@ -172,6 +175,8 @@ version = "8.0.2"
     assert records["urllib3"].scope is DependencyScope.RUNTIME
     assert not records["urllib3"].is_direct
     assert records["pytest"].scope is DependencyScope.DEVELOPMENT
+    _, parents = inventory_with_parents(lock)
+    assert parents["urllib3"] == {"requests"}
 
 
 @pytest.mark.parametrize(
