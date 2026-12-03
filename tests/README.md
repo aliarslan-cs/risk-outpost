@@ -70,40 +70,42 @@ are explicit; incomplete evidence cannot produce a clean pass.
 Progress is written to standard error; the report, including `--json` output, is
 written separately to standard output.
 
-JSON reports use schema version `3.0`. `decision.dependencies` contains one group
-per ecosystem, dependency name and version; each group has a `dependency` and
-its `findings` array. Findings retain their IDs and advisory details, while
-dependency details appear once per group. An empty array means no findings.
-Each dependency's `proposed_fix_version` is the latest documented boundary
-supported by every advisory with an interpretable fix, or `null` when no common
-boundary can be established. `proposed_fix_covers_all_findings` is false when
-any advisory lacks an interpretable fix or no version is proposed. A partial
-proposal does not resolve every finding. It is not checked for registry
-availability, dependency constraints, compatibility, or installation; review
-and test before upgrading.
-`latest_available_version` is the newest stable PyPI release with a non-yanked
-distribution, regardless of platform or project constraints. Pre-releases and
-development releases are excluded. It is not necessarily a fix. A failed
-lookup or absence of stable releases yields `null` and a stderr message without
-changing the gate decision. The CLI queries PyPI once per affected package.
-For each affected dependency, `dependency_paths` gives one shortest path from
-each direct project dependency. For indirect findings, the scanner tests the
-latest available direct upgrade by re-resolving project declarations without
-changing project files. For lockfiles, it resolves supported declarations from
-`pyproject.toml`; this is not a lockfile regeneration.
-`direct_dependency_name` identifies the project dependency to upgrade.
-`direct_dependency_proposed_fix_version` is set only when that resolution
-removes the indirect dependency or addresses all its interpretable fixes.
-`resolved_dependency_version` gives the resulting indirect version, or `null`
-if the dependency is removed or no upgrade was verified. For a direct finding,
-the path's proposal is the documented fix, not a simulated upgrade, and the
-resolved version is `null`. `covers_all_findings` is false when a retained
-dependency has any finding with no interpretable fix. A null proposal means the
-latest candidate could not be verified; older candidates are not tested.
-Hash-checked requirements cannot be simulated. Re-resolution does not verify
-deployment compatibility or check the upgraded graph for new vulnerabilities.
-Lockfile simulations reject uv resolution options and Poetry package sources
-that cannot be modeled.
+JSON reports use schema version `4.0`. `decision.dependencies` lists direct
+project dependencies with direct or indirect vulnerabilities. Each group
+contains its `dependency` and a `vulnerabilities` array. An empty dependencies
+array means no findings were reported, not necessarily that evidence was
+complete. Check `evidence_complete`.
+Each vulnerability has a `type` (`direct` or `indirect`), the affected
+`dependency`, one shortest `path` from the direct root, and its advisory
+`findings`. An indirect finding shared by several roots appears under each.
+
+The direct dependency's `proposed_fix_version` is populated only when all its
+vulnerabilities have the same proposed direct upgrade. The associated
+`proposed_fix_covers_all_findings` identifies partial proposals. Each
+vulnerability also carries its own `direct_dependency_proposed_fix_version`,
+`covers_all_findings`, and `resolved_dependency_version`. The latter is `null`
+if the indirect dependency is removed, an upgrade could not be verified, or the
+finding is direct. A direct finding's proposal is a documented fix, not a
+simulated upgrade. The affected dependency's own `proposed_fix_version` is the
+latest documented fix boundary supported by its interpretable advisory fixes;
+it is not necessarily the version to apply to the direct dependency.
+
+For indirect findings, the scanner tests the latest stable direct release by
+re-resolving project declarations without changing project files. It proposes
+that release only if the affected dependency is removed or its interpretable
+fixes are addressed. No interpretable fix makes coverage partial unless the
+dependency is removed. A null proposal does not mean no fix exists; older
+direct candidates are not tested. Lockfiles use supported declarations from
+`pyproject.toml`, not a lockfile regeneration. Hash-checked requirements and
+unmodeled uv options or Poetry sources cannot be simulated. Re-resolution does
+not verify deployment compatibility or check the new graph for vulnerabilities.
+Other dependencies, including direct dependencies, may also change during
+re-resolution; review the resulting lockfile or installation.
+
+`latest_available_version` is the newest stable, non-yanked PyPI release,
+regardless of platform or constraints; it is not necessarily a fix. It is
+looked up for affected packages and their direct roots. Lookup failures are
+logged without changing the gate. Review and test all proposed upgrades.
 The report omits run metadata; unavailable source and lookup details are
 written to standard error. The `evidence_complete` field indicates incomplete
 evidence; the report omits its generic reason. The Python CI decision API

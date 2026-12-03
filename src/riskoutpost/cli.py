@@ -139,8 +139,15 @@ def _json_report(
         dependency = finding.dependency
         key = (dependency.ecosystem, dependency.name, dependency.version)
         groups.setdefault(key, []).append(finding)
-    report["schema_version"] = "3.0"
-    grouped_report: list[dict[str, Any]] = []
+    report["schema_version"] = "4.0"
+    grouped_report: dict[str, dict[str, Any]] = {
+        canonicalize_name(item.name): {
+            "dependency": item.model_dump(mode="json"),
+            "vulnerabilities": [],
+        }
+        for item in dependencies
+        if item.is_direct
+    }
     latest_versions: dict[str, str | None] = {}
     upgrades: dict[str, RequirementsResult | None] = {}
 
@@ -218,38 +225,48 @@ def _json_report(
         )
         return None, False, None
 
+    # Attribute each affected package to every direct root that brings it in.
     for findings in groups.values():
-        dependency_report = findings[0].dependency.model_dump(mode="json")
+        affected = findings[0].dependency
+        dependency_report = affected.model_dump(mode="json")
         version, covers_all = proposed_fix_version(findings)
         dependency_report["proposed_fix_version"] = version
         dependency_report["proposed_fix_covers_all_findings"] = covers_all
-        paths = _dependency_paths(
-            canonicalize_name(findings[0].dependency.name), dependencies, parents
-        )
-        dependency_report["dependency_paths"] = []
+        paths = _dependency_paths(canonicalize_name(affected.name), dependencies, parents)
+        if not paths:
+            raise ValueError(f"No direct dependency path for {affected.name} {affected.version}")
+        if registry is not None:
+            dependency_report["latest_available_version"] = latest(affected.name)
         for path in paths:
             direct_fix, covers_findings, resolved_version = root_fix(path, findings)
-            dependency_report["dependency_paths"].append(
+            root = canonicalize_name(path[0].name)
+            grouped_report[root]["vulnerabilities"].append(
                 {
+                    "type": "direct" if len(path) == 1 else "indirect",
+                    "dependency": dependency_report,
                     "path": [{"name": item.name, "version": item.version} for item in path],
-                    "direct_dependency_name": path[0].name,
                     "direct_dependency_proposed_fix_version": direct_fix,
                     "resolved_dependency_version": resolved_version,
                     "covers_all_findings": covers_findings,
+                    "findings": [
+                        finding.model_dump(mode="json", exclude={"dependency"})
+                        for finding in findings
+                    ],
                 }
             )
-        if registry is not None:
-            name = canonicalize_name(findings[0].dependency.name)
-            dependency_report["latest_available_version"] = latest(name)
-        grouped_report.append(
-            {
-                "dependency": dependency_report,
-                "findings": [
-                    finding.model_dump(mode="json", exclude={"dependency"}) for finding in findings
-                ],
-            }
+
+    affected_groups = [group for group in grouped_report.values() if group["vulnerabilities"]]
+    for group in affected_groups:
+        vulnerabilities = group["vulnerabilities"]
+        proposals = {item["direct_dependency_proposed_fix_version"] for item in vulnerabilities}
+        proposal = next(iter(proposals)) if len(proposals) == 1 else None
+        group["dependency"]["proposed_fix_version"] = proposal
+        group["dependency"]["proposed_fix_covers_all_findings"] = bool(proposal) and all(
+            item["covers_all_findings"] for item in vulnerabilities
         )
-    report["decision"]["dependencies"] = grouped_report
+        if registry is not None:
+            group["dependency"]["latest_available_version"] = latest(group["dependency"]["name"])
+    report["decision"]["dependencies"] = affected_groups
     report["decision"]["reasons"] = [
         reason
         for reason in report["decision"]["reasons"]
@@ -344,8 +361,7 @@ def check_command(args: argparse.Namespace, output: TextIO = sys.stdout) -> int:
                 f"Scan targets CPython {target.version}"
                 + (" (patch version 0 was assumed)" if target.patch_assumed else "")
                 + " using the scanner's operating system and architecture, "
-                "which may differ from the deployment"
-                + "."
+                "which may differ from the deployment" + "."
             )
         candidates = (
             build_proposed_candidates(

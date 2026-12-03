@@ -181,7 +181,7 @@ def test_clean_project_passes_and_writes_nothing(project: Path, offline_cache: N
 
     result = json.loads(output)
     assert code == 0
-    assert result["schema_version"] == "3.0"
+    assert result["schema_version"] == "4.0"
     assert result["decision"]["status"] == GateStatus.PASS.value
     assert result["decision"]["dependencies"] == []
     assert "findings" not in result["decision"]
@@ -225,6 +225,7 @@ def test_provider_failure_downgrades_to_warn(
     assert decision["status"] == GateStatus.WARN.value
     assert not decision["evidence_complete"]
     assert decision["reasons"] == []
+    assert decision["dependencies"] == []
     assert "run" not in decision
     assert "osv unavailable" not in output
     stderr = capsys.readouterr().err
@@ -297,9 +298,7 @@ def test_inventory_assumptions_preserve_strict_evidence_policy(
     monkeypatch.setattr(
         cli, "resolve_requirements", lambda *args, **kwargs: RequirementsResult([dependency], True)
     )
-    monkeypatch.setattr(
-        cli, "IntelligenceCache", lambda **_: FakeCache(osv_fails=provider_fails)
-    )
+    monkeypatch.setattr(cli, "IntelligenceCache", lambda **_: FakeCache(osv_fails=provider_fails))
     policy = project / "policy.yaml"
     policy.write_text("strict_unknown_evidence: true\n", encoding="utf-8")
 
@@ -377,6 +376,7 @@ def test_indirect_finding_reports_paths_and_verified_direct_upgrade(
     roots = [
         DependencyRecord(name="first", ecosystem="PyPI", version="1", is_direct=True),
         DependencyRecord(name="second", ecosystem="PyPI", version="1", is_direct=True),
+        DependencyRecord(name="clean", ecosystem="PyPI", version="1", is_direct=True),
     ]
     child = DependencyRecord(name="child", ecosystem="PyPI", version="1", is_direct=False)
     parents = {"child": {"first", "second"}}
@@ -433,14 +433,17 @@ def test_indirect_finding_reports_paths_and_verified_direct_upgrade(
         monkeypatch.setattr(cli.PyPIRegistry, "latest_available_version", latest)
     code, output = run_check([str(project), "--json"])
 
-    dependency = json.loads(output)["decision"]["dependencies"][0]["dependency"]
-    paths = dependency["dependency_paths"]
+    groups = json.loads(output)["decision"]["dependencies"]
+    paths = [group["vulnerabilities"][0] for group in groups if group["vulnerabilities"]]
     assert code == 3
     assert [[item["name"] for item in entry["path"]] for entry in paths] == [
         ["first", "child"],
         ["second", "child"],
     ]
-    assert [entry["direct_dependency_name"] for entry in paths] == ["first", "second"]
+    assert [group["dependency"]["name"] for group in groups] == ["first", "second"]
+    assert all(
+        entry["type"] == "indirect" and entry["dependency"]["name"] == "child" for entry in paths
+    )
     assert paths[0]["direct_dependency_proposed_fix_version"] is None
     assert paths[1]["direct_dependency_proposed_fix_version"] == (
         None if outcome in {"unavailable", "lookup"} else "3.0"
@@ -449,6 +452,10 @@ def test_indirect_finding_reports_paths_and_verified_direct_upgrade(
         "2" if outcome in {"fixed", "partial"} else None
     )
     assert paths[1]["covers_all_findings"] is (outcome in {"fixed", "removed"})
+    assert (
+        groups[1]["dependency"]["proposed_fix_version"]
+        == paths[1]["direct_dependency_proposed_fix_version"]
+    )
     if outcome == "unavailable":
         assert "metadata unavailable" in capsys.readouterr().err
     if outcome == "lookup":
@@ -470,6 +477,65 @@ def test_dependency_paths_find_shortest_routes_through_cycles() -> None:
         ["a", "child"],
         ["b", "middle", "child"],
     ]
+
+
+@pytest.mark.parametrize(("direct_fix", "aggregate"), [("2", None), ("3.0", "3.0")])
+def test_direct_proposal_requires_matching_vulnerability_fixes(
+    project: Path, monkeypatch: pytest.MonkeyPatch, direct_fix: str, aggregate: str | None
+) -> None:
+    """Only present a common proposal when every vulnerability proposes the same upgrade."""
+    root = DependencyRecord(name="root", ecosystem="PyPI", version="1", is_direct=True)
+    child = DependencyRecord(name="child", ecosystem="PyPI", version="1", is_direct=False)
+    parents = {"child": {"root"}}
+
+    def resolve(*args: object, **kwargs: object) -> RequirementsResult:
+        """Resolve the child to its fixed version only for the simulated upgrade."""
+        resolved_child = (
+            child.model_copy(update={"version": "2"}) if kwargs.get("upgrade") else child
+        )
+        return RequirementsResult([root, resolved_child], False, parents)
+
+    monkeypatch.setattr(cli, "resolve_requirements", resolve)
+    class FixedCache(FakeCache):
+        """Return separate documented fixes for the root and its child."""
+
+        def query_advisories(
+            self, dependency: DependencyRecord
+        ) -> CachedResult[list[AdvisoryEvidence]]:
+            """Produce a fix boundary for the requested dependency."""
+            version = direct_fix if dependency.name == "root" else "2"
+            self._advisories = [
+                _advisory("GHSA-fixed").model_copy(update={"fixed_versions": [version]})
+            ]
+            return super().query_advisories(dependency)
+
+    monkeypatch.setattr(cli, "IntelligenceCache", lambda **_: FixedCache())
+
+    code, output = run_check([str(project), "--json"])
+
+    group = json.loads(output)["decision"]["dependencies"][0]
+    assert code == 3
+    assert group["dependency"]["proposed_fix_version"] == aggregate
+    assert group["dependency"]["proposed_fix_covers_all_findings"] is (aggregate is not None)
+    assert {
+        item["type"]: item["direct_dependency_proposed_fix_version"]
+        for item in group["vulnerabilities"]
+    } == {"direct": direct_fix, "indirect": "3.0"}
+
+
+def test_unattributed_indirect_finding_is_not_silently_dropped(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fail explicitly when a reported indirect finding has no direct dependency path."""
+    child = DependencyRecord(name="child", ecosystem="PyPI", version="1", is_direct=False)
+    monkeypatch.setattr(
+        cli, "resolve_requirements", lambda *args, **kwargs: RequirementsResult([child], False)
+    )
+    monkeypatch.setattr(
+        cli, "IntelligenceCache", lambda **_: FakeCache(advisories=[_advisory("GHSA-child")])
+    )
+    with pytest.raises(ValueError, match="No direct dependency path for child"):
+        run_check([str(project), "--json"])
 
 
 @pytest.mark.parametrize("lock_name", ["uv.lock", "poetry.lock"])
@@ -514,24 +580,27 @@ def test_lockfile_indirect_finding_uses_project_upgrade_simulation(
     monkeypatch.setattr(cli, "resolve_lockfile_upgrade", simulate)
     monkeypatch.setattr(cli, "IntelligenceCache", lambda **_: ChildCache())
     code, output = run_check([str(project), "--json"])
-    path = json.loads(output)["decision"]["dependencies"][0]["dependency"]["dependency_paths"][0]
+    path = json.loads(output)["decision"]["dependencies"][0]["vulnerabilities"][0]
     assert code == 3
     assert path["direct_dependency_proposed_fix_version"] == "3.0"
     assert path["resolved_dependency_version"] == "2"
     assert calls == [("root", "3.0")]
 
 
-def test_json_groups_findings_by_dependency_and_version(
+def test_json_groups_direct_and_indirect_findings_by_direct_dependency(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Keep multiple advisories together while separating distinct dependency versions."""
+    """Keep all advisory evidence under each direct root, including shared transitives."""
     dependencies = [
         DependencyRecord(name="example", ecosystem="PyPI", version="1.0", is_direct=True),
-        DependencyRecord(name="other", ecosystem="PyPI", version="1.0", is_direct=False),
-        DependencyRecord(name="example", ecosystem="PyPI", version="2.0", is_direct=False),
+        DependencyRecord(name="other", ecosystem="PyPI", version="1.0", is_direct=True),
+        DependencyRecord(name="child", ecosystem="PyPI", version="2.0", is_direct=False),
     ]
+    parents = {"child": {"example", "other"}}
     monkeypatch.setattr(
-        cli, "resolve_requirements", lambda *args, **kwargs: RequirementsResult(dependencies, False)
+        cli,
+        "resolve_requirements",
+        lambda *args, **kwargs: RequirementsResult(dependencies, False, parents),
     )
     advisories = [_advisory("GHSA-one"), _advisory("GHSA-two")]
     monkeypatch.setattr(cli, "IntelligenceCache", lambda **_: FakeCache(advisories=advisories))
@@ -549,22 +618,25 @@ def test_json_groups_findings_by_dependency_and_version(
     decision = json.loads(output)["decision"]
     groups = decision["dependencies"]
     assert code == 0
-    assert [(group["dependency"]["name"], group["dependency"]["version"]) for group in groups] == [
-        ("example", "1.0"),
-        ("other", "1.0"),
-        ("example", "2.0"),
-    ]
+    assert [group["dependency"]["name"] for group in groups] == ["example", "other"]
     for group in groups:
         assert group["dependency"]["proposed_fix_version"] is None
         assert group["dependency"]["proposed_fix_covers_all_findings"] is False
         assert group["dependency"]["latest_available_version"] == "3.0"
-        assert [item["advisory"]["advisory_id"] for item in group["findings"]] == [
-            "GHSA-one",
-            "GHSA-two",
-        ]
-        assert all("dependency" not in item and item["finding_id"] for item in group["findings"])
-    assert not groups[1]["dependency"]["is_direct"]
-    assert lookups == ["example", "other"]
+        vulnerabilities = group["vulnerabilities"]
+        assert {item["type"] for item in vulnerabilities} == {"direct", "indirect"}
+        assert {item["dependency"]["name"] for item in vulnerabilities} == {
+            group["dependency"]["name"],
+            "child",
+        }
+        for vulnerability in vulnerabilities:
+            assert [item["advisory"]["advisory_id"] for item in vulnerability["findings"]] == [
+                "GHSA-one",
+                "GHSA-two",
+            ]
+            assert all(item["finding_id"] for item in vulnerability["findings"])
+    assert set(lookups) == {"example", "other", "child"}
+    assert len(lookups) == 3
     assert "run" not in decision
 
 
@@ -715,7 +787,10 @@ def test_local_risk_acceptance_is_reported_without_hiding_evidence(
     decision = json.loads(output)["decision"]
     assert code == 0
     assert decision["accepted_risks"][0]["reason"] == "Temporary mitigation"
-    assert decision["dependencies"][0]["findings"][0]["advisory"]["advisory_id"] == "GHSA-one"
+    assert (
+        decision["dependencies"][0]["vulnerabilities"][0]["findings"][0]["advisory"]["advisory_id"]
+        == "GHSA-one"
+    )
 
 
 def test_expired_riskignore_is_an_input_error(project: Path, offline_cache: None) -> None:

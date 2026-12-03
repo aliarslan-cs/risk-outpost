@@ -106,8 +106,11 @@ def test_real_cli_pipeline_and_read_only_project(
     monkeypatch.setattr(cli.PyPIRegistry, "latest_available_version", lambda self, name: "3.0")
 
     def offline_requirements(
-        repository: Path, commit: str | None, manifest: str,
-        target: PythonTarget | None = None, progress: Callable[[str], None] | None = None,
+        repository: Path,
+        commit: str | None,
+        manifest: str,
+        target: PythonTarget | None = None,
+        progress: Callable[[str], None] | None = None,
     ) -> RequirementsResult:
         """Return the fixture's exact inventory without network access."""
         return RequirementsResult(inventory_dependencies(repository / manifest), False)
@@ -134,7 +137,7 @@ def test_real_cli_pipeline_and_read_only_project(
 
     report = json.loads(output.getvalue())
     decision = report["decision"]
-    assert report["schema_version"] == "3.0"
+    assert report["schema_version"] == "4.0"
     assert exit_code == expected_exit
     assert decision["status"] == expected_status
     if reason is not None:
@@ -142,7 +145,9 @@ def test_real_cli_pipeline_and_read_only_project(
     if scenario in {"warn", "invalid_candidate"}:
         group = decision["dependencies"][0]
         assert group["dependency"]["name"] == "example"
-        assert group["findings"][0]["advisory"]["advisory_id"] == "CVE-2025-1234"
+        assert group["vulnerabilities"][0]["findings"][0]["advisory"]["advisory_id"] == (
+            "CVE-2025-1234"
+        )
     if scenario == "unavailable":
         assert not decision["evidence_complete"]
         assert "offline fixture" in capsys.readouterr().err
