@@ -93,7 +93,8 @@ jobs:
   tool results and reasoning to Gemini. Source is sent only if
   `allow-repository-content` is enabled; enable it only for authorized data.
   Reports can contain project paths and finding details; control access to them.
-- `.riskignore` entries are recorded but cannot downgrade the gate. See
+- `.riskignore` entries make matching findings warn instead of block. Protect
+  changes with independent review; see
   [risk acceptance](../tests/README.md#accepting-an-individual-risk).
 
 ## Configuration

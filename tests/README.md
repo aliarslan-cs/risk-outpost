@@ -242,8 +242,9 @@ Copy the exact `finding_id` from the JSON report. Each entry requires a nonempty
 reason and an ISO date. The date remains valid through that UTC calendar day;
 expired, malformed, missing, or duplicate entries fail the check. The matching
 finding stays in the report, along with `accepted_risks`, its reason and expiry.
-The acceptance does not downgrade or suppress a vulnerability decision or
-incomplete-evidence failures. Unmatched entries have no effect.
+An accepted finding warns instead of blocking, but remains in the report.
+Other findings and incomplete-evidence failures still affect the gate.
+Unmatched entries have no effect.
 
 In commit mode `.riskignore` is read from the selected commit; otherwise it is read
 from the project directory. Protect `.riskignore` using branch rules and required

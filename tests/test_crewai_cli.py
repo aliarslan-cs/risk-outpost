@@ -262,6 +262,62 @@ def test_crew_suggestion_is_validated_and_cannot_override_gate(
         assert "trusted inventory metadata was used" in output.getvalue()
 
 
+@pytest.mark.parametrize("matches", [True, False])
+def test_crew_ci_applies_only_matching_risk_acceptances(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, matches: bool
+) -> None:
+    """Keep accepted findings visible while an unmatched finding still blocks."""
+    (tmp_path / "requirements.txt").write_text("example==1.0\n", encoding="utf-8")
+    (tmp_path / ".riskignore").write_text(
+        f"risks:\n- finding_id: PyPI:example:1.0:{'TEST-1' if matches else 'OTHER'}\n"
+        "  reason: Reviewed risk\n  expires: 2099-01-01\n",
+        encoding="utf-8",
+    )
+    dependency = inventory_dependencies(tmp_path / "requirements.txt")[0]
+    advisory = AdvisoryEvidence(
+        advisory_id="TEST-1",
+        affected_versions=["1.0"],
+        fixed_versions=["2.0"],
+        provenance=EvidenceProvenance(provider="fixture", retrieved_at=datetime.now(UTC)),
+    )
+
+    class AdvisoryCache(OfflineCache):
+        """Return the observed vulnerability without calling a provider."""
+
+        def query_advisories(self, dependency: DependencyRecord) -> CachedResult[list[Any]]:
+            """Provide the fixture advisory with fresh cache metadata."""
+            return CachedResult([advisory], datetime.now(UTC), 0, False)
+
+    model = ScriptedLLM(model="fixture")
+    model._responses = [
+        "Thought: inventory\nAction: inventory_dependencies\nAction Input: {}",
+        "Thought: query\nAction: query_osv\nAction Input: "
+        + json.dumps({"dependency": dependency.model_dump(mode="json")}),
+        "Final Answer: Found an advisory.",
+        'Final Answer: {"status":"BLOCK","rationale":"Found a fix","candidates":[]}',
+    ]
+    monkeypatch.setattr(cli, "create_gemini_llm", lambda settings: model)
+    monkeypatch.setattr(cli, "IntelligenceCache", lambda: AdvisoryCache())
+    monkeypatch.setattr(cli.PyPIRegistry, "latest_available_version", lambda self, name: "2.0")
+    monkeypatch.setattr(
+        cli,
+        "resolve_requirements",
+        lambda repository, commit, manifest, target, progress: RequirementsResult(
+            [dependency], False
+        ),
+    )
+    output = io.StringIO()
+    args = cli.create_parser().parse_args(["check", str(tmp_path), "--json"])
+
+    assert cli.check_command(args, output) == (0 if matches else 3)
+    report = json.loads(output.getvalue())
+    assert report["recommendation"]["status"] == "BLOCK"
+    assert report["decision"]["status"] == ("WARN" if matches else "BLOCK")
+    assert report["decision"]["evidence_complete"]
+    assert len(report["decision"]["accepted_risks"]) == (1 if matches else 0)
+    assert report["decision"]["dependencies"][0]["vulnerabilities"][0]["findings"]
+
+
 @pytest.mark.parametrize("scenario", ["complete", "omitted", "failed"])
 def test_large_inventory_is_checked_in_batches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str

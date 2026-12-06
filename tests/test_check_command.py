@@ -787,11 +787,16 @@ def test_local_risk_acceptance_is_reported_without_hiding_evidence(
         encoding="utf-8",
     )
     monkeypatch.setattr(
-        cli, "IntelligenceCache", lambda **_: FakeCache(advisories=[_advisory("GHSA-one")])
+        cli,
+        "IntelligenceCache",
+        lambda **_: FakeCache(
+            advisories=[_advisory("GHSA-one").model_copy(update={"fixed_versions": ["2"]})]
+        ),
     )
     code, output = run_check([str(project), "--json"])
     decision = json.loads(output)["decision"]
     assert code == 0
+    assert decision["status"] == "WARN"
     assert decision["accepted_risks"][0]["reason"] == "Temporary mitigation"
     assert (
         decision["dependencies"][0]["vulnerabilities"][0]["findings"][0]["advisory"]["advisory_id"]

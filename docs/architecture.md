@@ -26,8 +26,9 @@ Custom indexes and local wheelhouses are not supported.
 
 An advisory fix boundary does not guarantee that an upgrade is compatible or
 installed. Unsupported or ambiguous version ranges are reported as limitations
-instead of being asserted to be fixes. Risk acceptances remain visible in reports
-but do not override the gate. Optional agent recommendations and candidate
+instead of being asserted to be fixes. Accepted findings remain visible and warn
+rather than block; unrelated findings and incomplete evidence still affect the
+gate. Optional agent recommendations and candidate
 validations cannot change the gate decision.
 
 ## Boundaries

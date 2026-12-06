@@ -68,27 +68,14 @@ def evaluate_gate(
         raise ValueError("Duplicate risk acceptance for a finding")
     if any(item.expires < datetime.now(UTC).date() for item in risk_acceptances):
         raise ValueError("Expired risk acceptance")
-    active_acceptance: RiskAcceptance | None = None
     accepted: list[RiskAcceptance] = []
     complete = evidence_complete and all(
         source.state is EvidenceSourceState.AVAILABLE for source in run.evidence_sources
     )
 
     def report(code: str, message: str, action: GateStatus) -> None:
-        """Record a reason without allowing acceptances to weaken the policy."""
+        """Record a reason and retain the strongest gate status."""
         nonlocal status
-        if active_acceptance and code in {"FIX_AVAILABLE", "NO_KNOWN_FIX"}:
-            if active_acceptance not in accepted:
-                accepted.append(active_acceptance)
-                reasons.append(
-                    DecisionReason(
-                        code="RISK_ACCEPTANCE_RECORDED",
-                        message=(
-                            f"{active_acceptance.finding_id}: recorded acceptance does not "
-                            "override the dependency vulnerability policy."
-                        ),
-                    )
-                )
         reasons.append(DecisionReason(code=code, message=message))
         if action is GateStatus.BLOCK or status is GateStatus.PASS:
             status = action
@@ -106,7 +93,8 @@ def evaluate_gate(
     if not complete:
         inventory_error = next(
             (
-                source.error for source in run.evidence_sources
+                source.error
+                for source in run.evidence_sources
                 if source.provider == "inventory"
                 and source.state is EvidenceSourceState.UNAVAILABLE
             ),
@@ -121,12 +109,20 @@ def evaluate_gate(
         finding = item.finding
         active_acceptance = acceptances.get(finding.finding_id)
         label = finding.finding_id
+        if active_acceptance and active_acceptance not in accepted:
+            accepted.append(active_acceptance)
+            reasons.append(
+                DecisionReason(
+                    code="RISK_ACCEPTANCE_RECORDED",
+                    message=f"{label}: accepted risk; this finding does not block the gate.",
+                )
+            )
         fixed, limitation = documented_fixes(finding)
         if fixed:
             report(
                 "FIX_AVAILABLE",
                 f"{label}: vulnerability has a documented fix: {', '.join(fixed)}.",
-                GateStatus.BLOCK,
+                GateStatus.WARN if active_acceptance else GateStatus.BLOCK,
             )
         else:
             report(
@@ -161,8 +157,7 @@ def documented_fixes(finding: Finding) -> tuple[list[str], str | None]:
             if candidate <= current or candidate in affected:
                 continue
             states = [
-                _range_state(item, candidate)
-                for item in ranges if isinstance(item, AdvisoryRange)
+                _range_state(item, candidate) for item in ranges if isinstance(item, AdvisoryRange)
             ]
             if any(is_affected or not known for is_affected, _, known in states):
                 continue
@@ -175,9 +170,7 @@ def documented_fixes(finding: Finding) -> tuple[list[str], str | None]:
 def proposed_fix_version(findings: Sequence[Finding]) -> tuple[str | None, bool]:
     """Choose the latest supported fix boundary and report full coverage."""
     fixable = [
-        (finding, versions)
-        for finding in findings
-        if (versions := documented_fixes(finding)[0])
+        (finding, versions) for finding in findings if (versions := documented_fixes(finding)[0])
     ]
     candidates = sorted(
         {Version(version) for _, versions in fixable for version in versions}, reverse=True

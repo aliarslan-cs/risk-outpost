@@ -75,8 +75,9 @@ The deterministic gate is authoritative. A finding with an applicable
 newer documented fix blocks; a finding without a known fix warns. No findings
 pass only when required inventory and advisory evidence is complete. Strict
 unknown-evidence policy blocks on incomplete evidence; otherwise it warns.
-Risk acceptances are recorded but do not override the decision. Proposed
-versions and agent recommendations cannot change the gate decision.
+An active risk acceptance makes its matching finding warn rather than block;
+other findings and incomplete evidence remain enforceable. Proposed versions
+and agent recommendations cannot change the gate decision.
 
 Requirements resolution reads verified PyPI metadata sidecars, not wheels or
 application source. Missing or unverifiable metadata, or dynamic dependency

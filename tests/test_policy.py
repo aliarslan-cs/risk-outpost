@@ -121,8 +121,9 @@ def test_uninterpretable_fix_is_explained() -> None:
     assert "cannot be interpreted" in result.reasons[0].message
 
 
-def test_recorded_acceptance_cannot_override_a_fix_block() -> None:
-    """Keep accepted risks visible without weakening the requested gate."""
+@pytest.mark.parametrize("fixed", [["2"], []])
+def test_accepted_finding_warns_without_blocking(fixed: list[str]) -> None:
+    """Keep accepted findings visible while preventing them from blocking."""
     acceptance = RiskAcceptance(
         finding_id="PyPI:example:1.0:TEST",
         reason="reviewed",
@@ -130,14 +131,62 @@ def test_recorded_acceptance_cannot_override_a_fix_block() -> None:
     )
     result = evaluate_gate(
         RUN,
-        [PolicyFinding(finding=finding(direct=True, fixed=["2"]))],
+        [PolicyFinding(finding=finding(direct=True, fixed=fixed))],
         PARAMETERS,
         evidence_complete=True,
         risk_acceptances=[acceptance],
     )
-    assert result.status is GateStatus.BLOCK
+    assert result.status is GateStatus.WARN
     assert result.accepted_risks == [acceptance]
+    assert len(result.findings) == 1
     assert any(reason.code == "RISK_ACCEPTANCE_RECORDED" for reason in result.reasons)
+    assert any(
+        reason.code == ("FIX_AVAILABLE" if fixed else "NO_KNOWN_FIX") for reason in result.reasons
+    )
+
+
+def test_unaccepted_finding_still_blocks_with_other_accepted_risks() -> None:
+    """Apply acceptances only to the exact finding ID, regardless of finding order."""
+    accepted_finding = finding(direct=True, fixed=["2"])
+    other = finding(direct=True, fixed=["2"]).model_copy(
+        update={"finding_id": "PyPI:example:1.0:OTHER"}
+    )
+    acceptance = RiskAcceptance(
+        finding_id=accepted_finding.finding_id,
+        reason="reviewed",
+        expires=(NOW + timedelta(days=1)).date(),
+    )
+    for findings in ([accepted_finding, other], [other, accepted_finding]):
+        result = evaluate_gate(
+            RUN,
+            [PolicyFinding(finding=item) for item in findings],
+            PARAMETERS,
+            evidence_complete=True,
+            risk_acceptances=[acceptance],
+        )
+        assert result.status is GateStatus.BLOCK
+        assert result.accepted_risks == [acceptance]
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_acceptance_does_not_override_incomplete_evidence(strict: bool) -> None:
+    """Preserve the configured incomplete-evidence outcome for accepted findings."""
+    accepted_finding = finding(direct=True, fixed=["2"])
+    acceptance = RiskAcceptance(
+        finding_id=accepted_finding.finding_id,
+        reason="reviewed",
+        expires=(NOW + timedelta(days=1)).date(),
+    )
+    result = evaluate_gate(
+        RUN,
+        [PolicyFinding(finding=accepted_finding)],
+        PolicyParameters(epss_threshold=0.1, strict_unknown_evidence=strict),
+        evidence_complete=False,
+        risk_acceptances=[acceptance],
+    )
+    assert result.status is (GateStatus.BLOCK if strict else GateStatus.WARN)
+    assert not result.evidence_complete
+    assert any(reason.code == "EVIDENCE_INCOMPLETE" for reason in result.reasons)
 
 
 def test_unavailable_inventory_never_passes() -> None:
