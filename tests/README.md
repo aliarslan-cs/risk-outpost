@@ -140,6 +140,28 @@ not verify deployment compatibility or check the new graph for vulnerabilities.
 Other dependencies, including direct dependencies, may also change during
 re-resolution; review the resulting lockfile or installation.
 
+### Isolated test runner API
+
+`riskoutpost.isolated_runner.run_isolated_tests` runs a command in a disposable
+rootless Podman container from a locally provisioned immutable image ID. The
+image must already contain the candidate changes and tests and must be reviewed
+to contain no application secrets. The runner does not copy or mount the
+repository, pass host environment variables or credentials, pull images, or
+provide network access. It runs as a non-root user with a read-only root,
+dropped capabilities, and CPU, memory, process and time limits. It returns
+`passed`, `failed`, or `timed_out` and explicitly reports cleanup failures.
+Before starting, it rejects containers with unexpected mounts, environment,
+network, user, root filesystem, or privilege settings.
+Test output is discarded; applying proposals and collecting test logs are not
+implemented yet.
+
+Containers do not make an untrusted image or container runtime safe. The
+launcher is responsible for a trusted local Podman installation and a
+secret-free image. To exercise the optional live isolation tests with a reviewed
+local image, set `RISKOUTPOST_TEST_PODMAN_IMAGE` to its full `sha256:` image ID
+and run `pytest tests\test_isolated_runner.py`. The normal offline tests use
+mocked Podman calls.
+
 `latest_available_version` is the newest stable, non-yanked PyPI release,
 regardless of platform or constraints; it is not necessarily a fix. It is
 looked up for affected packages and their direct roots. Lookup failures are

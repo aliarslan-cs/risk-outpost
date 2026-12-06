@@ -255,10 +255,15 @@ tasks:
     llm-comments: []
 
   - id: ARCH-06-01
-    state: Refinement
+    state: In Review
     title: "[Remediation and testing] Build an isolated remediation test runner"
     description: Run candidate dependency changes in a disposable Docker environment with resource and time limits, no host credentials or Docker socket, and no network access after dependency provisioning where feasible. Test cleanup on success, failure, and timeout and ensure test code cannot access application secrets.
-    llm-comments: []
+    llm-comments:
+      - "Blocked: no Docker CLI is available in this environment, and there is no existing isolated runner or container configuration to extend. Rootless Podman is installed, but this task explicitly requests Docker; its local images have not been verified for use as trusted test images. Inspected runtime availability and existing code; no container was launched and isolation or cleanup validation was not attempted. Please provide Docker and a reviewed, locally provisioned Python test image, or authorize an equivalent Podman implementation and identify the trusted image."
+      - "User authorized Podman. A synthetic rootless, network-disabled probe using the locally present python:3.12-slim image passed, but that image's provenance and contents have not been reviewed. No runner was implemented or validated. Please identify a trusted, locally provisioned image without application secrets before retrying."
+      - "User approved the locally provisioned python:3.12-slim image for the Podman runner."
+      - "Implemented a rootless Podman runner for commands in a trusted, locally pre-provisioned secret-free candidate image. No host mounts, inherited environment, image pulls or network are permitted; non-root execution, a read-only root, dropped capabilities, and CPU, memory, process and time limits are enforced. The launcher must ensure the image itself contains no secrets; proposal application and log capture remain ARCH-04-07. Container cleanup is checked on success, failure and timeout, including an owned container after a create timeout; a failed create reports its unique name for delayed-container inspection. Validation: 19 focused tests including synthetic live Podman runs and actual cgroup limits, mypy, Ruff lint and formatting passed. No repository data or real credentials were used."
+      - "Added a pre-start inspection to reject unexpected mounts, environment or isolation settings and explicitly selected private namespaces. Revalidated with 17 runner tests including live Podman tests, mypy, Ruff lint and formatting."
 
   - id: ARCH-04-07
     state: Refinement
