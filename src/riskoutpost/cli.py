@@ -26,7 +26,9 @@ from riskoutpost.analysis.requirements_resolution import (
     resolve_requirements,
 )
 from riskoutpost.ci import evaluate_ci
-from riskoutpost.domain.ci import CIDecision
+from riskoutpost.crewai_local import LocalAgentTools, LocalCrewAICIEvidenceWorkflow
+from riskoutpost.crewai_workflow import create_gemini_llm
+from riskoutpost.domain.ci import CIDecision, CIEvidenceWorkflow
 from riskoutpost.domain.models import (
     DependencyRecord,
     EvidenceSourceState,
@@ -94,6 +96,13 @@ def _format_human_readable(decision_dict: dict) -> str:
     else:
         lines.append("  (no reasons)")
 
+    recommendation = decision_dict.get("recommendation")
+    if recommendation:
+        lines.extend(
+            ["", f"CrewAI recommendation: {recommendation['status']}", recommendation["rationale"]]
+        )
+    for warning in decision_dict.get("recommendation_warnings", []):
+        lines.append(f"Warning: {warning}")
     return "\n".join(lines)
 
 
@@ -134,6 +143,8 @@ def _json_report(
 ) -> dict[str, Any]:
     """Group findings and omit detailed run and failure data from the report."""
     report = decision.model_dump(mode="json", exclude={"decision": {"run", "findings"}})
+    if not report["recommendation_warnings"]:
+        del report["recommendation_warnings"]
     groups: dict[tuple[str, str, str], list[Finding]] = {}
     for finding in decision.decision.findings:
         dependency = finding.dependency
@@ -245,6 +256,7 @@ def _json_report(
                     "type": "direct" if len(path) == 1 else "indirect",
                     "dependency": dependency_report,
                     "path": [{"name": item.name, "version": item.version} for item in path],
+                    "direct_dependency_name": path[0].name,
                     "direct_dependency_proposed_fix_version": direct_fix,
                     "resolved_dependency_version": resolved_version,
                     "covers_all_findings": covers_findings,
@@ -310,8 +322,10 @@ def _log_evidence_failures(decision: CIDecision) -> None:
                     _progress(f"{source.provider} lookup {lookup.lookup}: {lookup.error}")
 
 
-def check_command(args: argparse.Namespace, output: TextIO = sys.stdout) -> int:
+def check_command(args: argparse.Namespace, output: TextIO | None = None) -> int:
     """Run the CI evaluation for a local project and return its gate exit code."""
+    if output is None:
+        output = sys.stdout
     repository = Path(args.repository).resolve()
     if not repository.is_dir():
         output.write(f"error: repository path does not exist: {args.repository}\n")
@@ -322,6 +336,10 @@ def check_command(args: argparse.Namespace, output: TextIO = sys.stdout) -> int:
     if args.commit and not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", args.commit):
         output.write("error: commit must be 40 or 64 lowercase hex characters\n")
         return 2
+    if args.no_ai and args.allow_repository_content:
+        output.write("error: --allow-repository-content requires CrewAI\n")
+        return 2
+    llm = None if args.no_ai else create_gemini_llm(get_settings())
     try:
         target = python_target(args.python_version)
         if args.commit:
@@ -379,12 +397,25 @@ def check_command(args: argparse.Namespace, output: TextIO = sys.stdout) -> int:
         output.write(f"error: {exc}\n")
         return 1
 
-    workflow = LocalCIEvidenceWorkflow(
-        repository=repository,
-        dependencies=dependencies,
-        cache=IntelligenceCache(),
-        progress=_progress,
-    )
+    cache = IntelligenceCache()
+    workflow: CIEvidenceWorkflow
+    if args.no_ai:
+        workflow = LocalCIEvidenceWorkflow(
+            repository=repository, dependencies=dependencies, cache=cache, progress=_progress
+        )
+    else:
+        assert llm is not None
+        gateway = LocalAgentTools(
+            repository,
+            args.commit,
+            dependencies,
+            cache,
+            allow_repository_content=args.allow_repository_content,
+        )
+        workflow = LocalCrewAICIEvidenceWorkflow(
+            repository, args.commit, selected, dependencies, gateway, llm
+        )
+        _progress("Starting CrewAI investigation")
     registry = PyPIRegistry()
     decision = evaluate_ci(
         repository=str(repository),
@@ -473,6 +504,16 @@ def create_parser() -> argparse.ArgumentParser:
         "--json",
         action="store_true",
         help="Output results in JSON format",
+    )
+    check.add_argument(
+        "--no-ai",
+        action="store_true",
+        help="Use the deterministic scanner without CrewAI or a model",
+    )
+    check.add_argument(
+        "--allow-repository-content",
+        action="store_true",
+        help="Allow the model to read Python source files from the selected repository",
     )
     check.set_defaults(func=check_command)
 

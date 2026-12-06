@@ -368,7 +368,7 @@ def test_cache_status_and_refresh_failure_reach_ci(
                 commit_sha=COMMIT,
             )
             delegate = next(tool for tool in gateway.tools() if tool.name == "query_osv")
-            ledger = _Ledger()
+            ledger = _Ledger(requirements=1, inventory_bytes=0)
             recorded = _RecordedTool(delegate=delegate, ledger=ledger)
             recorded.run(**args)
             clock[0] += 30

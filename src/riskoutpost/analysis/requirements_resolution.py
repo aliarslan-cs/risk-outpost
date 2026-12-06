@@ -4,6 +4,7 @@ import hashlib
 import json
 import posixpath
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from email.parser import BytesParser
@@ -36,12 +37,10 @@ from riskoutpost.analysis.python_inventory import InventoryError, _read_toml, _r
 from riskoutpost.analysis.python_target import PythonTarget, python_target
 from riskoutpost.domain.models import DependencyRecord, DependencyScope
 
-_MAX_REQUIREMENTS = 500
 _MAX_PROJECT_METADATA = 16 * 1024 * 1024
 _MAX_WHEEL_METADATA_SIZE = 1024 * 1024
-_MAX_PROJECT_LOOKUPS = 512
-_MAX_METADATA_DOWNLOADS = 1024
 _RESOLUTION_TIMEOUT = 600
+_TIME_PER_PROJECT = 20
 _HASH = re.compile(r"(?:^|\s)--hash(?:=|\s+)(sha256:[0-9a-fA-F]{64})(?=\s|$)")
 _ENV_MARKER = re.compile(
     r"\b(?:os_name|sys_platform|platform_release|platform_system|platform_version|"
@@ -197,8 +196,6 @@ def _parse_files(
                     constraints.setdefault(canonicalize_name(requirement.name), []).append(item)
                 else:
                     roots.append(item)
-                if len(roots) + sum(map(len, constraints.values())) > _MAX_REQUIREMENTS:
-                    raise InventoryError("Requirements contain too many entries")
         finally:
             active.remove(name)
 
@@ -269,7 +266,11 @@ class _Provider(AbstractProvider[_Requirement, _Candidate, str]):
         ] = {}
         self._tags = {tag: index for index, tag in reversed(list(enumerate(target.tags)))}
         self._deadline = time.monotonic() + _RESOLUTION_TIMEOUT
-        self._downloads = 0
+
+    def check_deadline(self) -> None:
+        """Stop stalled resolution without imposing a fixed package-count limit."""
+        if time.monotonic() >= self._deadline:
+            raise RequirementsResolutionError("Requirements resolution timed out")
 
     def identify(self, requirement_or_candidate: _Requirement | _Candidate) -> str:
         """Identify requirements and candidates by normalized distribution name."""
@@ -302,10 +303,7 @@ class _Provider(AbstractProvider[_Requirement, _Candidate, str]):
             return self._projects[key]
         if exact is not None and (name, None) in self._projects:
             return [item for item in self._projects[(name, None)] if item[0] == exact]
-        if len(self._projects) >= _MAX_PROJECT_LOOKUPS:
-            raise RequirementsResolutionError("Requirements project metadata lookup limit exceeded")
-        if time.monotonic() >= self._deadline:
-            raise RequirementsResolutionError("Requirements resolution timed out")
+        self.check_deadline()
         if self._progress is not None:
             self._progress(f"Resolving dependency: {name}")
         try:
@@ -393,16 +391,14 @@ class _Provider(AbstractProvider[_Requirement, _Candidate, str]):
         )
         result = [(version, wheel) for version, _, wheel in chosen]
         self._projects[key] = result
+        self._deadline += _TIME_PER_PROJECT
         return result
 
     def identify_metadata(self, candidate: _Candidate) -> tuple[list[Requirement], bool, set[str]]:
         """Read selected metadata without downloading an artifact from PyPI."""
         wheel = candidate.wheel
         try:
-            if self._downloads >= _MAX_METADATA_DOWNLOADS:
-                raise RequirementsResolutionError("Requirements metadata download limit exceeded")
-            if time.monotonic() >= self._deadline:
-                raise RequirementsResolutionError("Requirements resolution timed out")
+            self.check_deadline()
             if wheel.url is None or wheel.metadata_digest is None:
                 raise RequirementsResolutionError(
                     f"PyPI does not provide verified metadata for {wheel.filename}"
@@ -410,7 +406,6 @@ class _Provider(AbstractProvider[_Requirement, _Candidate, str]):
             if self._progress is not None:
                 self._progress(f"Downloading dependency metadata: {wheel.filename}")
             data = _fetch(f"{wheel.url}.metadata", _MAX_WHEEL_METADATA_SIZE)
-            self._downloads += 1
             if hashlib.sha256(data).hexdigest() != wheel.metadata_digest:
                 raise RequirementsResolutionError(
                     f"Metadata for {wheel.filename} failed SHA-256 verification"
@@ -525,6 +520,18 @@ class _Provider(AbstractProvider[_Requirement, _Candidate, str]):
         return result
 
 
+class _DeadlineReporter(BaseReporter[_Requirement, _Candidate, str]):
+    """Enforce the adaptive resolution deadline even during cached backtracking."""
+
+    def __init__(self, provider: _Provider) -> None:
+        """Bind the reporter to the provider's deadline."""
+        self._provider = provider
+
+    def starting_round(self, index: int) -> None:
+        """Check the deadline before each resolver round."""
+        self._provider.check_deadline()
+
+
 def resolve_requirements(
     repository: Path,
     commit: str | None,
@@ -559,7 +566,9 @@ def resolve_requirements(
         roots = replacement
     provider = _Provider(constraints, allow_prereleases, target, progress)
     try:
-        result = Resolver(provider, BaseReporter()).resolve(roots, max_rounds=1000)
+        result = Resolver(provider, _DeadlineReporter(provider)).resolve(
+            roots, max_rounds=sys.maxsize
+        )
     except ResolutionImpossible as exc:
         conflicts = sorted({str(item.requirement.requirement) for item in exc.causes})
         raise InventoryError(

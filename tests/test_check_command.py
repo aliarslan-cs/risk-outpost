@@ -168,7 +168,7 @@ def offline_cache(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def run_check(argv: list[str]) -> tuple[int, str]:
     """Run the check command through the real parser and capture its output."""
-    args = create_parser().parse_args(["check", *argv])
+    args = create_parser().parse_args(["check", *argv, "--no-ai"])
     output = io.StringIO()
     return check_command(args, output), output.getvalue()
 
@@ -335,6 +335,9 @@ def test_inventory_assumptions_do_not_hide_vulnerability_reasons(
     assert [reason["code"] for reason in decision["reasons"]] == ["FIX_AVAILABLE"]
     assert decision["dependencies"][0]["dependency"]["proposed_fix_version"] == "2.0"
     assert decision["dependencies"][0]["dependency"]["proposed_fix_covers_all_findings"] is True
+    vulnerability = decision["dependencies"][0]["vulnerabilities"][0]
+    assert vulnerability["direct_dependency_name"] == "example"
+    assert vulnerability["direct_dependency_proposed_fix_version"] == "2.0"
 
 
 def test_shared_cve_across_advisories_completes(
@@ -441,6 +444,7 @@ def test_indirect_finding_reports_paths_and_verified_direct_upgrade(
         ["second", "child"],
     ]
     assert [group["dependency"]["name"] for group in groups] == ["first", "second"]
+    assert [entry["direct_dependency_name"] for entry in paths] == ["first", "second"]
     assert all(
         entry["type"] == "indirect" and entry["dependency"]["name"] == "child" for entry in paths
     )
@@ -496,6 +500,7 @@ def test_direct_proposal_requires_matching_vulnerability_fixes(
         return RequirementsResult([root, resolved_child], False, parents)
 
     monkeypatch.setattr(cli, "resolve_requirements", resolve)
+
     class FixedCache(FakeCache):
         """Return separate documented fixes for the root and its child."""
 
@@ -670,6 +675,7 @@ def test_block_status_maps_to_exit_code_three(
     body = {
         "schema_version": "1.0",
         "decision": {"status": "BLOCK", "reasons": [], "evidence_complete": True},
+        "recommendation_warnings": [],
     }
     blocked = SimpleNamespace(
         decision=SimpleNamespace(

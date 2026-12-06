@@ -9,6 +9,8 @@ Add the RiskOutpost check to your GitHub Actions workflow:
 ```yaml
 - name: RiskOutpost Dependency Check
   uses: aliarslan-cs/risk-outpost/.github/actions/riskoutpost-check@main
+  env:
+    RISKOUTPOST_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
   with:
     directory: .
     ecosystem: PyPI
@@ -26,13 +28,15 @@ Add the RiskOutpost check to your GitHub Actions workflow:
 - **python-version** (optional): Target CPython version for resolution, `MAJOR.MINOR[.PATCH]`; defaults to the scanner version. The runner's platform is still used.
 - **proposed-versions** (optional): Proposed version upgrades in format `ecosystem:name:advisory_id:target_version` (comma-separated for multiple)
 - **json-output** (optional): Print JSON instead of a human-readable summary. Default: `false`
+- **no-ai** (optional): Use the deterministic scanner without a model. Default: `false`
+- **allow-repository-content** (optional): Allow the crew to read Python source. Default: `false`
 
 ## Outputs
 
 - **status**: Gate decision status (`PASS`, `WARN`, `BLOCK`, or `UNKNOWN` on error)
 - **report**: Full JSON report; also uploaded as the `riskoutpost-report` artifact
 
-The JSON report uses schema `3.0` and groups findings by dependency and version.
+The JSON report uses schema `4.0` and groups findings by dependency and version.
 See the [CLI guide](../tests/README.md#2-run-the-cli-against-a-local-project)
 for the report structure and failure logs.
 
@@ -72,6 +76,8 @@ jobs:
       - name: Evaluate dependencies
         id: check
         uses: aliarslan-cs/risk-outpost/.github/actions/riskoutpost-check@main
+        env:
+          RISKOUTPOST_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         with:
           directory: .
           json-output: 'true'
@@ -80,9 +86,12 @@ jobs:
 ## Security Considerations
 
 - The action installs from its own referenced source, not the calling repository.
-- Use `pull_request`, read-only permissions and no secrets for untrusted fork PRs.
+- Use read-only permissions and no secrets for untrusted fork PRs; set
+  `no-ai: 'true'` on such runs.
 - Requirements resolution sends package names to PyPI; advisory lookups send
-  package names, ecosystems and versions to OSV. Project source is not uploaded.
+  package names, ecosystems and versions to OSV. AI runs send inventory,
+  tool results and reasoning to Gemini. Source is sent only if
+  `allow-repository-content` is enabled; enable it only for authorized data.
   Reports can contain project paths and finding details; control access to them.
 - `.riskignore` entries are recorded but cannot downgrade the gate. See
   [risk acceptance](../tests/README.md#accepting-an-individual-risk).

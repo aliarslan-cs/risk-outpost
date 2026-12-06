@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any
 
 from crewai.llms.base_llm import BaseLLM
-from pydantic import Field
 
 from riskoutpost.crewai_tools import ScopedMCPTools
 from riskoutpost.crewai_workflow import InvestigationResult, ToolEvidence, investigate
@@ -25,7 +24,7 @@ from riskoutpost.intelligence.mcp_server import OSVResult
 
 
 class _Inventory(DomainModel):
-    dependencies: list[DependencyRecord] = Field(max_length=128)
+    dependencies: list[DependencyRecord]
 
 
 def _key(name: str, arguments: dict[str, Any]) -> tuple[str, str]:
@@ -83,7 +82,7 @@ class CrewAICIEvidenceWorkflow:
         return self._convert(commit_sha, result)
 
     @staticmethod
-    def _convert(commit_sha: str, result: InvestigationResult) -> CIEvidence:
+    def _convert(commit_sha: str | None, result: InvestigationResult) -> CIEvidence:
         """Convert observed tool results without trusting agent assertions."""
         if result.mode != "ci":
             raise ValueError("CI evaluation requires a CI investigation")
@@ -153,4 +152,5 @@ class CrewAICIEvidenceWorkflow:
             source_observed_at=source_observed_at,
             source_lookups=source_lookups,
             recommendation=result.recommendation,
+            recommendation_warnings=result.recommendation_warnings,
         )

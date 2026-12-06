@@ -9,6 +9,7 @@ from riskoutpost.domain.ci import (
     CIEvidence,
     CIEvidenceWorkflow,
     ProposedCandidate,
+    candidate_metadata_warning,
     source_lookup_key,
 )
 from riskoutpost.domain.models import (
@@ -66,10 +67,11 @@ def evaluate_ci(
     identities = [_identity(dependency) for dependency in dependencies]
     if len(set(identities)) != len(identities):
         raise CIEvaluationError("Inventory contains ambiguous dependency identities")
+    dependency_by_identity = dict(zip(identities, dependencies, strict=True))
     lookups = {_identity(item.dependency): item for item in evidence.advisory_lookups}
     if len(lookups) != len(evidence.advisory_lookups) or set(lookups) - set(identities):
         raise CIEvaluationError("Advisory lookups do not match the inventory")
-    if any(item.dependency != dependencies[identities.index(key)] for key, item in lookups.items()):
+    if any(item.dependency != dependency_by_identity[key] for key, item in lookups.items()):
         raise CIEvaluationError("Advisory dependency details differ from the inventory")
     signals = {(*_identity(item.dependency), item.advisory_id): item for item in evidence.signals}
     if len(signals) != len(evidence.signals):
@@ -77,28 +79,44 @@ def evaluate_ci(
     candidates = {(*_identity(item.dependency), item.advisory_id): item for item in proposed}
     if len(candidates) != len(proposed):
         raise CIEvaluationError("Duplicate proposed candidates")
-    if evidence.recommendation is not None:
+    recommendation = evidence.recommendation
+    recommendation_warnings = list(evidence.recommendation_warnings)
+    if recommendation is not None:
         suggestions: set[tuple[str, str, str, str]] = set()
-        for item in evidence.recommendation.candidates:
+        corrected: set[tuple[str, str, str]] = set()
+        normalized = []
+        for item in recommendation.candidates:
             suggestion_key = (*_identity(item.dependency), item.advisory_id)
             if suggestion_key in suggestions:
                 raise CIEvaluationError("Duplicate suggested candidates")
             suggestions.add(suggestion_key)
+            identity = _identity(item.dependency)
+            trusted_dependency = dependency_by_identity.get(identity)
+            if trusted_dependency is None:
+                raise CIEvaluationError("Suggested candidate does not match the inventory")
+            if item.dependency != trusted_dependency and identity not in corrected:
+                warning = candidate_metadata_warning(trusted_dependency)
+                if warning not in recommendation_warnings:
+                    recommendation_warnings.append(warning)
+                corrected.add(identity)
+            normalized.append(item.model_copy(update={"dependency": trusted_dependency}))
             existing = candidates.get(suggestion_key)
             if existing is not None and (
-                existing.dependency != item.dependency
+                existing.dependency != trusted_dependency
                 or existing.target_version != item.target_version
             ):
                 raise CIEvaluationError("Suggested candidate conflicts with caller proposal")
             if existing is None:
                 candidates[suggestion_key] = ProposedCandidate(
-                    dependency=item.dependency,
+                    dependency=trusted_dependency,
                     advisory_id=item.advisory_id,
                     target_version=item.target_version,
                     relies_on_candidate=True,
                 )
+        recommendation = recommendation.model_copy(update={"candidates": normalized})
     errors = {
-        name: error for name, error in evidence.source_errors.items()
+        name: error
+        for name, error in evidence.source_errors.items()
         if name in {"inventory", "OSV"}
     }
     if evidence.dependencies is None:
@@ -271,9 +289,11 @@ def evaluate_ci(
         evidence_complete=not errors,
         risk_acceptances=risk_acceptances,
     )
-    recommendation = evidence.recommendation
     if recommendation is None:
         return CIDecision(decision=guardrail)
     return CIDecision(
-        decision=guardrail, recommendation=recommendation, guardrail_status=guardrail.status
+        decision=guardrail,
+        recommendation=recommendation,
+        guardrail_status=guardrail.status,
+        recommendation_warnings=recommendation_warnings,
     )

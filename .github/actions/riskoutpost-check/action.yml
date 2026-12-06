@@ -35,6 +35,14 @@ inputs:
     description: 'Print the JSON report instead of a human-readable summary'
     required: false
     default: 'false'
+  no-ai:
+    description: 'Use the deterministic scanner without Gemini'
+    required: false
+    default: 'false'
+  allow-repository-content:
+    description: 'Allow CrewAI to read Python source files for analysis'
+    required: false
+    default: 'false'
 
 outputs:
   status:
@@ -71,6 +79,8 @@ runs:
         RO_PYTHON_VERSION: ${{ inputs.python-version }}
         RO_PROPOSED: ${{ inputs.proposed-versions }}
         RO_JSON_OUTPUT: ${{ inputs.json-output }}
+        RO_NO_AI: ${{ inputs.no-ai }}
+        RO_ALLOW_REPOSITORY_CONTENT: ${{ inputs.allow-repository-content }}
       run: |
         directory="$RO_DIRECTORY"
         if [ -n "$RO_REPOSITORY" ]; then directory="$RO_REPOSITORY"; fi
@@ -82,6 +92,8 @@ runs:
         if [ -n "$RO_POLICY" ]; then cmd+=(--policy-file "$RO_POLICY"); fi
         if [ -n "$RO_PYTHON_VERSION" ]; then cmd+=(--python-version "$RO_PYTHON_VERSION"); fi
         if [ -n "$RO_PROPOSED" ]; then cmd+=(--proposed "$RO_PROPOSED"); fi
+        if [ "$RO_NO_AI" = "true" ]; then cmd+=(--no-ai); fi
+        if [ "$RO_ALLOW_REPOSITORY_CONTENT" = "true" ]; then cmd+=(--allow-repository-content); fi
         if "${cmd[@]}" > "$RO_REPORT"; then
           export RO_EXIT_CODE=0
         else

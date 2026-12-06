@@ -26,7 +26,7 @@ python -m pip install -e ".[dev]"
 The `dev` extra installs pytest, mypy, and ruff. The editable install also
 registers the `riskoutpost` command in the active environment.
 
-### Local configuration (optional)
+### Local configuration
 
 Settings are read from `RISKOUTPOST_`-prefixed environment variables and from a
 `.env` file in the current working directory. To create a local file from the
@@ -39,6 +39,8 @@ Copy-Item example.env .env
 Process environment variables take precedence over `.env`. The `.env` file is
 git-ignored; never commit tokens. The full list of settings is in the
 [main README](../README.md#configuration).
+Set `RISKOUTPOST_GEMINI_API_KEY` for the default CrewAI check. Use `--no-ai`
+to run without a model or Gemini credential.
 
 ## 2. Run the CLI against a local project
 
@@ -49,7 +51,8 @@ a Git commit instead, provide `--commit` and the Git checkout root.
 ```text
 riskoutpost check <repository> [--commit SHA] [--ecosystem PyPI] [--manifest PATH]
                   [--proposed ENTRIES] [--policy-file PATH]
-                  [--python-version VERSION] [--json]
+                  [--python-version VERSION] [--json] [--no-ai]
+                  [--allow-repository-content]
 ```
 
 | Argument | Required | Description |
@@ -62,19 +65,52 @@ riskoutpost check <repository> [--commit SHA] [--ecosystem PyPI] [--manifest PAT
 | `--policy-file` | no | JSON or YAML mapping of policy settings; overrides environment defaults. |
 | `--python-version` | no | Target CPython version, `MAJOR.MINOR[.PATCH]`; defaults to the scanner interpreter. |
 | `--json` | no | Emit JSON instead of human-readable text. |
+| `--no-ai` | no | Run the deterministic scanner instead of CrewAI; no model is called. |
+| `--allow-repository-content` | no | Let CrewAI list directories and read non-hidden Python files in the selected repository or commit. Cannot be combined with `--no-ai`. |
 
-`check` runs the same CI evaluation as the composite action. It resolves
-requirements using PyPI metadata and queries OSV for each dependency. It does
-not download wheels or scan application source. Provider and inventory failures
-are explicit; incomplete evidence cannot produce a clean pass.
+`check` runs the same CI evaluation as the composite action. By default, a
+CrewAI investigator queries OSV and can consult NVD, EPSS, and CISA KEV; a
+coordinator explains its assessment and suggests versions. The host tracks
+required inventory and OSV calls independently, validates suggested versions,
+and applies the deterministic gate. An omitted or failed call remains
+incomplete even if the agent says otherwise. AI suggestions are not applied,
+tested, or evidence of reachability.
+The investigator can query OSV in batches of up to ten dependencies; every
+package's result is tracked separately. There is no fixed dependency-count
+limit, although provider timeouts, evidence freshness, model context and
+per-call size limits can affect large investigations.
+
+The model receives dependency inventory, tool outputs, and agent reasoning via
+Gemini. Review your provider's data policies before running. Source files are
+not sent unless `--allow-repository-content` is supplied; when enabled, Python
+source and directory names may be sent to Gemini and included in its response.
+Only enable it for repositories and data you are authorized to disclose.
+Treat repository files and agent output as untrusted; do not put credentials in
+source files. The crew cannot execute commands or write repository files.
+
+Requirements resolution uses PyPI metadata and does not download wheels.
+Provider and inventory failures are explicit; incomplete evidence cannot
+produce a clean pass. AI failures fail the check rather than silently falling
+back to the deterministic scanner.
 Progress is written to standard error; the report, including `--json` output, is
 written separately to standard output.
+CrewAI's verbose agent and tool logs are also written to standard error. These
+logs can contain dependency details, tool results and, when repository access
+is enabled, source code; protect CI logs accordingly.
 
 JSON reports use schema version `4.0`. `decision.dependencies` lists direct
 project dependencies with direct or indirect vulnerabilities. Each group
 contains its `dependency` and a `vulnerabilities` array. An empty dependencies
 array means no findings were reported, not necessarily that evidence was
 complete. Check `evidence_complete`.
+`recommendation` contains the untrusted agent status, rationale, and candidate
+suggestions; `guardrail_status` is the authoritative deterministic status.
+Human output also displays the agent's rationale.
+When an agent copies an observed package's scope or directness incorrectly,
+the candidate is bound to the trusted inventory and `recommendation_warnings`
+explains the correction. Package identity and advisory matches remain required.
+Markdown-fenced JSON is accepted, and invalid scope labels are corrected only
+when the package identity matches the inventory.
 Each vulnerability has a `type` (`direct` or `indirect`), the affected
 `dependency`, one shortest `path` from the direct root, and its advisory
 `findings`. An indirect finding shared by several roots appears under each.
@@ -82,8 +118,10 @@ Each vulnerability has a `type` (`direct` or `indirect`), the affected
 The direct dependency's `proposed_fix_version` is populated only when all its
 vulnerabilities have the same proposed direct upgrade. The associated
 `proposed_fix_covers_all_findings` identifies partial proposals. Each
-vulnerability also carries its own `direct_dependency_proposed_fix_version`,
-`covers_all_findings`, and `resolved_dependency_version`. The latter is `null`
+vulnerability also carries `direct_dependency_name`, identifying the direct
+root to upgrade, alongside its `direct_dependency_proposed_fix_version`,
+`covers_all_findings`, and `resolved_dependency_version`. The name is present
+even when no upgrade is proposed. The resolved version is `null`
 if the indirect dependency is removed, an upgrade could not be verified, or the
 finding is direct. A direct finding's proposal is a documented fix, not a
 simulated upgrade. The affected dependency's own `proposed_fix_version` is the

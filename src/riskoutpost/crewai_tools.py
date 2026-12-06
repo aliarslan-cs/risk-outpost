@@ -77,7 +77,7 @@ class ScopedMCPTools:
     ) -> None:
         if not re.fullmatch(r"[0-9a-f]{40}", commit_sha):
             raise ValueError("A full lowercase GitHub commit SHA is required")
-        if max_calls < 1 or max_calls > 1000 or not 0 < timeout_seconds <= 120:
+        if max_calls < 1 or not 0 < timeout_seconds <= 120:
             raise ValueError("Invalid MCP call limit or timeout")
         self._portal = portal
         self._sessions = {

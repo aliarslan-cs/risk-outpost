@@ -123,7 +123,7 @@ def test_real_cli_pipeline_and_read_only_project(
 
     monkeypatch.setattr(socket.socket, "connect", deny_external_effects)
     monkeypatch.setattr(subprocess, "Popen", deny_external_effects)
-    arguments = ["check", str(project), "--json"]
+    arguments = ["check", str(project), "--json", "--no-ai"]
     if scenario == "block":
         policy = tmp_path / "policy.yml"
         policy.write_text("strict_unknown_evidence: true\n", encoding="utf-8")

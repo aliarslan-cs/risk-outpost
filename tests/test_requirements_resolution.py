@@ -102,6 +102,62 @@ def test_recursive_resolution_uses_sidecars_and_extras(
     )
 
 
+def test_large_requirements_resolve_without_fixed_count_limits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Resolve 1,100 pinned projects and sidecars through the real resolver."""
+    names = [f"package-{i:04}" for i in range(1100)]
+    (tmp_path / "requirements.txt").write_text(
+        "".join(f"{name}==1.0\n" for name in names), encoding="utf-8"
+    )
+    calls = {"projects": 0, "sidecars": 0}
+
+    def metadata(name: str) -> bytes:
+        """Create matching core metadata for a synthetic package."""
+        return f"Metadata-Version: 2.3\nName: {name}\nVersion: 1.0\n\n".encode()
+
+    def fetch(url: str, limit: int) -> bytes:
+        """Serve synthetic PyPI project and verified sidecar responses."""
+        parsed = urlsplit(url)
+        if parsed.hostname == "pypi.org":
+            calls["projects"] += 1
+            name = parsed.path.strip("/").split("/")[-1]
+            filename = f"{name.replace('-', '_')}-1.0-py3-none-any.whl"
+            artifact = f"https://files.pythonhosted.org/packages/{filename}"
+            return json.dumps(
+                {
+                    "name": name,
+                    "files": [
+                        {
+                            "filename": filename,
+                            "url": artifact,
+                            "hashes": {"sha256": "a" * 64},
+                            "core-metadata": {"sha256": hashlib.sha256(metadata(name)).hexdigest()},
+                        }
+                    ],
+                }
+            ).encode()
+        assert parsed.hostname == "files.pythonhosted.org" and url.endswith(".whl.metadata")
+        calls["sidecars"] += 1
+        name = parsed.path.rsplit("/", 1)[-1].split("-", 1)[0].replace("_", "-")
+        return metadata(name)
+
+    monkeypatch.setattr(requirements_resolution, "_fetch", fetch)
+    result = resolve_requirements(tmp_path, None, "requirements.txt", python_target("3.12.0"))
+    assert [item.name for item in result.dependencies] == names
+    assert calls == {"projects": 1100, "sidecars": 1100}
+
+
+def test_resolution_deadline_still_fails_explicitly(
+    tmp_path: Path, index: tuple[dict[str, list[dict]], list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep stalled resolution bounded after removing fixed package-count limits."""
+    (tmp_path / "requirements.txt").write_text("root==1.0\n", encoding="utf-8")
+    monkeypatch.setattr(requirements_resolution, "_RESOLUTION_TIMEOUT", 0)
+    with pytest.raises(RequirementsResolutionError, match="timed out"):
+        resolve_requirements(tmp_path, None, "requirements.txt")
+
+
 def test_upgrade_simulation_changes_only_the_requested_root(
     tmp_path: Path, index: tuple[dict[str, list[dict]], list[str]]
 ) -> None:

@@ -11,11 +11,17 @@ from crewai import Agent, Crew
 from crewai.crews.crew_output import CrewOutput
 from crewai.llms.base_llm import BaseLLM
 from crewai.tools import BaseTool
-from openai import OpenAI
+from google import genai
 from pydantic import PrivateAttr
 
 from riskoutpost.crewai_tools import MCPToolError, ScopedMCPTools
-from riskoutpost.crewai_workflow import WorkflowError, create_gemini_llm, investigate
+from riskoutpost.crewai_workflow import (
+    WorkflowError,
+    _parse_recommendation,
+    create_gemini_llm,
+    investigate,
+)
+from riskoutpost.domain.models import DependencyRecord
 from riskoutpost.intelligence.mcp_server import OSVInput, OSVResult
 from riskoutpost.settings import Settings
 
@@ -210,6 +216,43 @@ def test_invalid_coordinator_recommendation_is_rejected(
         )
 
 
+@pytest.mark.parametrize("wrapper", ["plain", "fenced", "json_fenced"])
+def test_recommendation_json_wrappers_are_accepted(wrapper: str) -> None:
+    """Accept an entire JSON response with or without a Markdown code fence."""
+    raw = '{"status":"PASS","rationale":"ok","candidates":[]}'
+    if wrapper != "plain":
+        raw = f"```{'json' if wrapper == 'json_fenced' else ''}\n{raw}\n```"
+    recommendation, warnings = _parse_recommendation(raw, [])
+    assert recommendation.rationale == "ok"
+    assert warnings == []
+
+
+@pytest.mark.parametrize("case", ["unknown_identity", "missing_directness", "extra_field", "prose"])
+def test_recommendation_rejects_untrusted_or_malformed_data(case: str) -> None:
+    """Do not use scope correction to bypass identity or schema validation."""
+    dependency = DependencyRecord(name="example", ecosystem="PyPI", version="1", is_direct=True)
+    candidate = {
+        "dependency": {
+            "name": "other" if case == "unknown_identity" else "example",
+            "ecosystem": "PyPI",
+            "version": "1",
+            "scope": "direct",
+            "is_direct": True,
+        },
+        "advisory_id": "TEST-1",
+        "target_version": "2",
+    }
+    if case == "missing_directness":
+        del candidate["dependency"]["is_direct"]
+    if case == "extra_field":
+        candidate["dependency"]["extra"] = "unexpected"
+    raw = json.dumps({"status": "WARN", "rationale": "ok", "candidates": [candidate]})
+    if case == "prose":
+        raw = f"Here is the result:\n```json\n{raw}\n```"
+    with pytest.raises(WorkflowError, match="invalid gate recommendation"):
+        _parse_recommendation(raw, [dependency])
+
+
 def test_invalid_scope_is_not_analyzed(snapshot: Path, advisory_result: dict[str, Any]) -> None:
     with pytest.raises(WorkflowError, match="Inventory snapshot"):
         investigate(
@@ -227,7 +270,6 @@ def test_gemini_configuration_constructs_model_without_calling_provider() -> Non
     )
     llm = create_gemini_llm(settings)
     assert llm.model == "gemini-test"
-    assert llm.base_url == "https://generativelanguage.googleapis.com/v1beta/openai/"
     assert "dummy-fixture-key" not in repr(settings)
     agent = Agent(role="fixture", goal="fixture", backstory="fixture", llm=llm)
     assert "dummy-fixture-key" not in repr(llm)
@@ -237,6 +279,7 @@ def test_gemini_configuration_constructs_model_without_calling_provider() -> Non
 
 
 def test_gemini_uses_configured_endpoint_with_mock_transport() -> None:
+    """Send only a synthetic prompt to the native Gemini API mock."""
     settings = Settings(
         _env_file=None, gemini_api_key="dummy-fixture-key", gemini_model="gemini-test"
     )
@@ -248,27 +291,83 @@ def test_gemini_uses_configured_endpoint_with_mock_transport() -> None:
         return httpx.Response(
             200,
             json={
-                "id": "fixture",
-                "object": "chat.completion",
-                "created": 1,
-                "model": "gemini-test",
-                "choices": [
+                "candidates": [
                     {
-                        "index": 0,
-                        "message": {"role": "assistant", "content": "fixture response"},
-                        "finish_reason": "stop",
+                        "content": {"role": "model", "parts": [{"text": "fixture response"}]},
+                        "finishReason": "STOP",
                     }
                 ],
             },
         )
 
-    llm._client = OpenAI(
+    llm._client = genai.Client(
         api_key="dummy-fixture-key",
-        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-        http_client=httpx.Client(transport=httpx.MockTransport(respond)),
+        http_options={"client_args": {"transport": httpx.MockTransport(respond)}},
     )
     assert llm.call("synthetic prompt") == "fixture response"
     assert len(requests) == 1
     assert requests[0].url.host == "generativelanguage.googleapis.com"
-    assert requests[0].url.path.endswith("/chat/completions")
-    assert requests[0].headers["authorization"] == "Bearer dummy-fixture-key"
+    assert requests[0].url.path.endswith("/models/gemini-test:generateContent")
+    assert requests[0].headers["x-goog-api-key"] == "dummy-fixture-key"
+
+
+def test_native_gemini_preserves_tool_thought_signatures(
+    snapshot: Path, advisory_result: dict[str, Any]
+) -> None:
+    """Run a real crew through signed Gemini tool calls using an offline transport."""
+    settings = Settings(
+        _env_file=None, gemini_api_key="dummy-fixture-key", gemini_model="gemini-3.5-flash-lite"
+    )
+    llm = create_gemini_llm(settings)
+    requests: list[dict[str, Any]] = []
+    responses = [
+        {
+            "functionCall": {"name": "inventory_dependencies", "args": {}},
+            "thoughtSignature": "c2lnLTE=",
+        },
+        {
+            "functionCall": {"name": "query_osv_batch", "args": {"start": 0}},
+            "thoughtSignature": "c2lnLTI=",
+        },
+        {"text": "Advisory investigated."},
+        {"text": '{"status":"WARN","rationale":"Fixture assessment","candidates":[]}'},
+    ]
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """Return synthetic Gemini responses and capture the outgoing history."""
+        assert request.url.host == "generativelanguage.googleapis.com"
+        if request.url.path.endswith(":countTokens"):
+            return httpx.Response(200, json={"totalTokens": 100})
+        requests.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {"role": "model", "parts": [responses.pop(0)]},
+                        "finishReason": "STOP",
+                    }
+                ]
+            },
+        )
+
+    llm._client = genai.Client(
+        api_key="dummy-fixture-key",
+        http_options={"client_args": {"transport": httpx.MockTransport(respond)}},
+    )
+    result = investigate(
+        mode="ci",
+        snapshot_root=snapshot,
+        manifest="requirements.txt",
+        gateway=gateway(advisory_result),
+        llm=llm,
+    )
+    assert result.explanation.explanation == "Fixture assessment"
+    assert [item.status for item in result.evidence] == ["available", "available"]
+    parts = [part for content in requests[2]["contents"] for part in content["parts"]]
+    assert [part["thoughtSignature"] for part in parts if "thoughtSignature" in part] == [
+        "c2lnLTE=",
+        "c2lnLTI=",
+    ]
+    assert sum("functionResponse" in part for part in parts) == 2
+    assert not responses

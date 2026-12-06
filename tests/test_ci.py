@@ -26,6 +26,7 @@ from riskoutpost.domain.models import (
     CacheMetadata,
     CandidateFix,
     DependencyRecord,
+    DependencyScope,
     EvidenceLookupStatus,
     EvidenceProvenance,
     EvidenceSourceState,
@@ -402,6 +403,111 @@ def test_suggested_candidate_conflicting_with_caller_is_rejected() -> None:
     )
     with pytest.raises(CIEvaluationError, match="conflicts"):
         run(data, proposed=(proposed,))
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"scope": DependencyScope.RUNTIME},
+        {"is_direct": False},
+        {"scope": DependencyScope.RUNTIME, "is_direct": False},
+    ],
+)
+def test_suggested_metadata_is_reconciled_without_mutating_evidence(changes: dict) -> None:
+    """Use inventory metadata for a matching suggestion and report the correction."""
+    data = evidence()
+    inaccurate = DEPENDENCY.model_copy(update=changes)
+    data.recommendation = GateRecommendation(
+        status=GateStatus.WARN,
+        rationale="Proposed fix",
+        candidates=[
+            SuggestedCandidate(
+                dependency=inaccurate, advisory_id=ADVISORY.advisory_id, target_version="2"
+            )
+        ],
+    )
+    proposed = ProposedCandidate(
+        dependency=DEPENDENCY, advisory_id=ADVISORY.advisory_id, target_version="2"
+    )
+    result = evaluate_ci(
+        repository="example",
+        commit_sha=COMMIT,
+        workflow=FakeWorkflow(data),
+        validators={"PyPI": InvalidValidator()},
+        parameters=PolicyParameters(epss_threshold=0.1),
+        policy_version="1",
+        analyzer_version="1",
+        proposed=(proposed,),
+    )
+    assert result.recommendation is not None
+    assert result.recommendation.candidates[0].dependency == DEPENDENCY
+    assert data.recommendation.candidates[0].dependency == inaccurate
+    assert len(result.recommendation_warnings) == 1
+    assert "PyPI:example:1" in result.recommendation_warnings[0]
+    assert result.decision.findings[0].candidate_fix is not None
+    assert result.decision.findings[0].candidate_fix.registry_status is ValidationState.INVALID
+
+
+@pytest.mark.parametrize("unknown", ["dependency", "advisory"])
+def test_suggested_candidate_requires_observed_identity_and_advisory(unknown: str) -> None:
+    """Reject suggestions that cannot be bound to independently observed evidence."""
+    data = evidence()
+    dependency = DEPENDENCY.model_copy(
+        update={"name": "unknown"}
+        if unknown == "dependency"
+        else {"scope": DependencyScope.RUNTIME}
+    )
+    data.recommendation = GateRecommendation(
+        status=GateStatus.WARN,
+        rationale="Proposed fix",
+        candidates=[
+            SuggestedCandidate(
+                dependency=dependency,
+                advisory_id="unknown" if unknown == "advisory" else ADVISORY.advisory_id,
+                target_version="2",
+            )
+        ],
+    )
+    with pytest.raises(CIEvaluationError, match="inventory|observed advisory"):
+        run(data)
+
+
+@pytest.mark.parametrize("with_suggestion", [False, True])
+def test_caller_candidate_metadata_remains_strict(with_suggestion: bool) -> None:
+    """Reject caller proposals that do not exactly match the trusted inventory."""
+    data = evidence()
+    proposed = ProposedCandidate(
+        dependency=DEPENDENCY.model_copy(update={"is_direct": False}),
+        advisory_id=ADVISORY.advisory_id,
+        target_version="2",
+    )
+    if with_suggestion:
+        data.recommendation = GateRecommendation(
+            status=GateStatus.WARN,
+            rationale="Proposed fix",
+            candidates=[
+                SuggestedCandidate(
+                    dependency=DEPENDENCY, advisory_id=ADVISORY.advisory_id, target_version="2"
+                )
+            ],
+        )
+    with pytest.raises(CIEvaluationError, match="Candidate dependency details|conflicts"):
+        run(data, proposed=(proposed,))
+
+
+def test_duplicate_suggestions_remain_rejected_after_metadata_correction() -> None:
+    """Do not merge repeated suggestions for the same advisory."""
+    data = evidence()
+    suggestion = SuggestedCandidate(
+        dependency=DEPENDENCY.model_copy(update={"is_direct": False}),
+        advisory_id=ADVISORY.advisory_id,
+        target_version="2",
+    )
+    data.recommendation = GateRecommendation(
+        status=GateStatus.WARN, rationale="Proposed fix", candidates=[suggestion, suggestion]
+    )
+    with pytest.raises(CIEvaluationError, match="Duplicate suggested candidates"):
+        run(data)
 
 
 def test_adapter_preserves_coordinator_recommendation() -> None:

@@ -24,8 +24,15 @@ _CVE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}\Z")
 
 def source_lookup_key(name: str, arguments: dict[str, Any]) -> str:
     """Canonicalize a provider request for per-lookup evidence reporting."""
-    return json.dumps(
-        {"name": name, "arguments": arguments}, sort_keys=True, separators=(",", ":")
+    return json.dumps({"name": name, "arguments": arguments}, sort_keys=True, separators=(",", ":"))
+
+
+def candidate_metadata_warning(dependency: DependencyRecord) -> str:
+    """Describe a correction to an agent's dependency metadata."""
+    identity = f"{dependency.ecosystem}:{dependency.name}:{dependency.version}"
+    return (
+        f"{identity}: agent-supplied scope or directness differed from "
+        "the inventory; trusted inventory metadata was used."
     )
 
 
@@ -87,6 +94,7 @@ class CIEvidence(DomainModel):
     source_observed_at: dict[str, datetime] = Field(default_factory=dict)
     source_lookups: dict[str, list[EvidenceLookupStatus]] = Field(default_factory=dict)
     recommendation: GateRecommendation | None = None
+    recommendation_warnings: list[str] = Field(default_factory=list)
 
     @field_validator("source_observed_at")
     @classmethod
@@ -121,3 +129,4 @@ class CIDecision(DomainModel):
     decision: GateDecision
     recommendation: GateRecommendation | None = None
     guardrail_status: GateStatus | None = None
+    recommendation_warnings: list[str] = Field(default_factory=list)

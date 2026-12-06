@@ -1,7 +1,7 @@
 # RiskOutpost Architecture
 
-RiskOutpost evaluates direct and transitive Python dependencies against OSV
-advisories. It does not analyze application source or assess exploitability.
+RiskOutpost uses CrewAI to investigate direct and transitive Python dependencies
+against vulnerability intelligence. It does not establish exploitability.
 The CLI can run locally or as a reusable GitHub composite action.
 
 ## Gate
@@ -9,8 +9,9 @@ The CLI can run locally or as a reusable GitHub composite action.
 1. Read the selected manifest from the current directory or a specified commit.
 2. Inventory dependencies from supported lockfiles, or resolve requirements
    recursively using public PyPI Simple API and distribution metadata sidecars.
-3. Query OSV for each package and version; retain lookup provenance and errors.
-4. Apply deterministic policy: a documented applicable newer fix is `BLOCK`,
+3. CrewAI uses the inventory and intelligence tools to investigate and suggest
+   fixes; the host independently tracks required OSV calls and their provenance.
+4. Validate proposed versions and apply deterministic policy: a documented applicable newer fix is `BLOCK`,
    an advisory without a known applicable fix is `WARN`, and no advisories is
    `PASS` only when required evidence is complete. Incomplete evidence warns by
    default and blocks with `strict_unknown_evidence`.
@@ -31,11 +32,12 @@ validations cannot change the gate decision.
 
 ## Boundaries
 
-The local CLI uses no LLM. Requirements resolution sends package names to PyPI;
-OSV lookups send package names, ecosystems and versions to OSV.dev. Project
-source is not uploaded. The optional CrewAI and MCP adapters remain separate
-from the local gate; repository tools are opt-in, and their launcher must
-authorize access and manage the trust boundary.
+The default CLI sends inventory, intelligence results and agent reasoning to
+Gemini. Requirements resolution sends package names to PyPI; OSV lookups send
+package names, ecosystems and versions to OSV.dev. Repository-content tools
+are opt-in; enabling them can send Python source and directory names to Gemini.
+The local CLI uses bounded direct tools, while the separate scoped MCP adapters
+remain available to authorized launchers. `--no-ai` bypasses the model entirely.
 
 Intelligence caching is in memory and scoped to a process. Missing, stale, or
 failed required lookups are reported as incomplete, never as a clean pass.

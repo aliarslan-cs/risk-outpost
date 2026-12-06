@@ -2,8 +2,8 @@
 
 **Assess dependency risk before it reaches production.**
 
-RiskOutpost is a defensive dependency-triage project that combines vulnerability
-intelligence and deterministic policy for direct and transitive dependencies.
+RiskOutpost uses CrewAI to investigate dependency vulnerabilities and propose
+remediation, with independently tracked evidence and deterministic CI policy.
 
 The project is under active development. See [the proposal](docs/project-proposal.md)
 and [the architecture](docs/architecture.md) for intended behavior and scope.
@@ -22,9 +22,11 @@ for creating a local `.env` file.
 Process environment variables take precedence over values in `.env`, so CI and
 secret managers can inject credentials without writing them to disk. The `.env`
 file is git-ignored; never commit tokens or put them in prompts or logs.
-For Gemini, put your key in `RISKOUTPOST_GEMINI_API_KEY` and select a model
-with `RISKOUTPOST_GEMINI_MODEL`. Setting them alone does not start Gemini or
-transmit data.
+For the default AI-powered CLI, put your Gemini key in
+`RISKOUTPOST_GEMINI_API_KEY` and select a model with `RISKOUTPOST_GEMINI_MODEL`.
+CrewAI uses the native Gemini provider to preserve signed tool-call history.
+Setting them alone does not start Gemini or transmit data. Use `--no-ai` for
+the deterministic scanner without a model.
 
 The name's availability check was preliminary and is not trademark clearance.
 
@@ -39,8 +41,8 @@ The name's availability check was preliminary and is not trademark clearance.
 | `RISKOUTPOST_TEST_TIMEOUT_SECONDS` | `600` | Candidate test limit, from 1 through 3600 seconds. |
 | `RISKOUTPOST_NVD_API_KEY` | unset | Optional NVD API credential. |
 | `RISKOUTPOST_GITHUB_TOKEN` | unset | Optional GitHub integration credential. |
-| `RISKOUTPOST_GEMINI_API_KEY` | unset | Optional Gemini credential; not used until agent orchestration is connected. |
-| `RISKOUTPOST_GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model name for future agent orchestration. |
+| `RISKOUTPOST_GEMINI_API_KEY` | unset | Gemini credential, required for AI-powered checks. |
+| `RISKOUTPOST_GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model name for CrewAI. |
 
 ## Dependency inventory
 
@@ -66,12 +68,15 @@ production-relevant scope.
 
 ## Dependency gate
 
-The CLI queries OSV for each inventoried dependency. A finding with an applicable
+By default, CrewAI investigates the inventory with OSV and other intelligence
+tools and proposes fixes. Its recommendation is shown in the report; suggested
+versions are independently validated. Missing agent tool calls remain incomplete.
+The deterministic gate is authoritative. A finding with an applicable
 newer documented fix blocks; a finding without a known fix warns. No findings
 pass only when required inventory and advisory evidence is complete. Strict
 unknown-evidence policy blocks on incomplete evidence; otherwise it warns.
 Risk acceptances are recorded but do not override the decision. Proposed
-versions and optional agent recommendations cannot change the gate decision.
+versions and agent recommendations cannot change the gate decision.
 
 Requirements resolution reads verified PyPI metadata sidecars, not wheels or
 application source. Missing or unverifiable metadata, or dynamic dependency
