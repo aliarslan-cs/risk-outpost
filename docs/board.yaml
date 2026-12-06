@@ -249,10 +249,13 @@ tasks:
       - "Approved by user and marked Done."
 
   - id: ARCH-04-06
-    state: Refinement
+    state: In Review
     title: "[Remediation and testing] Generate verified remediation proposals"
     description: For triage findings with an available fix, generate a structured proposal containing the validated target version, affected manifests, rationale, and evidence references. Do not propose versions that fail the registry/advisory gate; test unsupported and ambiguous recommendations.
-    llm-comments: []
+    llm-comments:
+      - "Blocked: ARCH-04-05 now provides structured triage findings, but trusted attribution of findings to affected manifests remains unresolved. Inspected the workflow, validator, inventory and tests; no implementation validation was possible. Please specify an approved affected-manifest ownership contract before retrying."
+      - "User approved attributing proposals only to the file declaring the direct dependency; ambiguous or untraceable cases must report that a human should help."
+      - "Implemented per-finding triage proposals with direct-declaration provenance, registry and advisory checks, and explicit human-help messages when a fix or its owner cannot be verified. Indirect proposals re-resolve the latest direct upgrade; repeated successful simulations are shared. Proposals are per finding and do not apply changes or prove regression-test success. Validation: 94 focused offline tests, mypy, Ruff lint and formatting passed. One pre-existing CrewAI stdout capture test failed intermittently in an earlier run and passed both a targeted retry and the final run; no live provider calls were made."
 
   - id: ARCH-06-01
     state: In Review

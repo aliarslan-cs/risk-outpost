@@ -13,6 +13,7 @@ from riskoutpost.domain.ports import CandidateVersionValidator
 from riskoutpost.intelligence.cache import IntelligenceCache
 from riskoutpost.intelligence.epss import EPSSError, EPSSResult
 from riskoutpost.intelligence.kev import KEVError, KEVResult
+from riskoutpost.remediation import RemediationAssessment
 
 
 class CVEIntelligence(DomainModel):
@@ -34,11 +35,12 @@ class TriageFinding(DomainModel):
 class TriageResult(DomainModel):
     """Export a CI decision and ordered triage findings with evidence."""
 
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["2.0"] = "2.0"
     manifest: str
     decision: CIDecision
     intelligence_complete: bool
     ranked_findings: list[TriageFinding]
+    remediation: list[RemediationAssessment] | None = None
 
 
 def _priority(item: TriageFinding) -> tuple[int, float, str]:

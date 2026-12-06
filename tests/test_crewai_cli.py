@@ -19,6 +19,8 @@ from riskoutpost.crewai_tools import MCPToolError
 from riskoutpost.crewai_workflow import _BatchOSVTool, _Ledger, _RecordedTool
 from riskoutpost.domain.models import (
     AdvisoryEvidence,
+    AdvisoryRange,
+    AdvisoryRangeEvent,
     CandidateFix,
     DependencyRecord,
     EpssEvidence,
@@ -26,6 +28,7 @@ from riskoutpost.domain.models import (
     KevEvidence,
     ValidationState,
 )
+from riskoutpost.domain.ports import RegistryVersionEvidence
 from riskoutpost.intelligence.cache import CachedResult, IntelligenceCache
 from riskoutpost.intelligence.epss import EPSSError, EPSSResult
 from riskoutpost.intelligence.kev import KEVError, KEVResult
@@ -328,7 +331,7 @@ def test_manual_triage_ranks_exploitation_and_reports_partial_sources(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_osv: bool, fail_intelligence: bool
 ) -> None:
     """Run a real offline crew and retain ordering and provider failures in JSON."""
-    (tmp_path / "requirements.txt").write_text("", encoding="utf-8")
+    (tmp_path / "requirements.txt").write_text("gamma==1\n", encoding="utf-8")
     dependencies = [
         DependencyRecord(name=name, ecosystem="PyPI", version="1", is_direct=True)
         for name in ("alpha", "beta", "gamma", "delta")
@@ -359,6 +362,20 @@ def test_manual_triage_ranks_exploitation_and_reports_partial_sources(
                         advisory_id=f"GHSA-{dependency.name}",
                         aliases=[cves[dependency.name]],
                         affected_versions=["1"],
+                        affected_ranges=(
+                            [
+                                AdvisoryRange(
+                                    type="ECOSYSTEM",
+                                    events=[
+                                        AdvisoryRangeEvent(kind="introduced", version="0"),
+                                        AdvisoryRangeEvent(kind="fixed", version="2"),
+                                    ],
+                                )
+                            ]
+                            if dependency.name == "gamma"
+                            else []
+                        ),
+                        fixed_versions=["2"] if dependency.name == "gamma" else [],
                         provenance=provenance,
                     )
                 ],
@@ -401,6 +418,13 @@ def test_manual_triage_ranks_exploitation_and_reports_partial_sources(
     monkeypatch.setattr(cli, "create_gemini_llm", lambda settings: model)
     monkeypatch.setattr(cli, "IntelligenceCache", lambda: TriageCache())
     monkeypatch.setattr(
+        cli.PyPIRegistry,
+        "check_version",
+        lambda self, dependency, version: RegistryVersionEvidence(
+            exists=True, provenance=provenance
+        ),
+    )
+    monkeypatch.setattr(
         cli,
         "resolve_requirements",
         lambda repository, commit, manifest, target, progress: RequirementsResult(
@@ -410,7 +434,7 @@ def test_manual_triage_ranks_exploitation_and_reports_partial_sources(
     output = io.StringIO()
     args = cli.create_parser().parse_args(["triage", str(tmp_path)])
 
-    assert cli.check_command(args, output) == 0
+    assert cli.check_command(args, output) == 3
     report = json.loads(output.getvalue())
     names = [item["finding"]["dependency"]["name"] for item in report["ranked_findings"]]
     expected = (
@@ -421,6 +445,14 @@ def test_manual_triage_ranks_exploitation_and_reports_partial_sources(
     assert names == [name for name in expected if name != "alpha" or not fail_osv]
     assert report["decision"]["decision"]["evidence_complete"] is not fail_osv
     assert report["intelligence_complete"] is not (fail_osv or fail_intelligence)
+    gamma = next(item for item in report["remediation"] if ":gamma:" in item["finding_id"])
+    if fail_osv:
+        assert not gamma["proposals"]
+        assert "human" in gamma["human_help"][0]
+    else:
+        assert gamma["proposals"][0]["affected_manifests"] == ["requirements.txt"]
+        assert gamma["proposals"][0]["target_version"] == "2"
+    assert report["schema_version"] == "2.0"
     if fail_intelligence:
         errors = report["ranked_findings"][1]["intelligence"][0]["errors"]
         assert errors == {"KEV": "fixture KEV failure", "EPSS": "fixture EPSS failure"}

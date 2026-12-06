@@ -212,6 +212,18 @@ retained per CVE. Unknown intelligence is not proof of safety. Triage exit codes
 follow the deterministic CI decision; partial optional intelligence does not
 change that decision. Candidate versions are validated but not applied.
 
+Triage schema `2.0` includes a `remediation` assessment for each finding.
+Proposals identify the direct dependency, its declaring file, dependency path,
+validated target and registry/advisory evidence. For indirect findings, the
+latest direct release is re-resolved and must remove the affected package or
+resolve it to a registry- and advisory-validated version. This simulation can
+change other dependencies and is not an installation or regression test.
+Proposals are per finding, not proof that all vulnerabilities are fixed.
+When the declaring file is missing or ambiguous, checks fail, or evidence is
+insufficient, `human_help` explains why a person must review. No files are
+modified; lockfiles may need regeneration. Keep the worktree unchanged while
+scanning without `--commit`.
+
 ### Exit codes
 
 | Code | Meaning |

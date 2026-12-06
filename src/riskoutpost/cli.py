@@ -48,6 +48,7 @@ from riskoutpost.local_ci import (
     resolve_manifest,
     resolve_manifest_at_commit,
 )
+from riskoutpost.remediation import generate_remediation
 from riskoutpost.riskignore import load_risk_acceptances
 from riskoutpost.settings import get_settings
 from riskoutpost.triage import run_triage
@@ -425,18 +426,36 @@ def check_command(args: argparse.Namespace, output: TextIO | None = None) -> int
         _progress("Starting CrewAI investigation")
     registry = PyPIRegistry()
     if args.command == "triage":
+        validator = PyPICandidateVersionValidator(registry)
         triage = run_triage(
             repository=str(repository),
             commit_sha=args.commit,
             manifest=selected,
             workflow=workflow,
-            validators={"PyPI": PyPICandidateVersionValidator(registry)},
+            validators={"PyPI": validator},
             parameters=parameters,
             policy_version=POLICY_VERSION,
             analyzer_version=ANALYZER_VERSION,
             cache=cache,
             proposed=candidates,
             risk_acceptances=acceptances,
+        )
+        paths: dict[str, list[list[DependencyRecord]]] = {
+            canonicalize_name(item.finding.dependency.name): _dependency_paths(
+                canonicalize_name(item.finding.dependency.name), dependencies, parents
+            )
+            for item in triage.ranked_findings
+        }
+        triage.remediation = generate_remediation(
+            repository=repository,
+            commit=args.commit,
+            manifest=selected,
+            target=target,
+            findings=[item.finding for item in triage.ranked_findings],
+            paths=paths,
+            evidence_complete=triage.decision.decision.evidence_complete,
+            registry=registry,
+            validator=validator,
         )
         for warning in inventory_warnings:
             _progress(f"Inventory warning: {warning}")

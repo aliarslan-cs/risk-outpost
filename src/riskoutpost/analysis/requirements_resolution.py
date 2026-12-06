@@ -59,6 +59,7 @@ class _Requirement:
 
     requirement: Requirement
     hashes: frozenset[str] = frozenset()
+    source: str | None = None
 
 
 @dataclass(frozen=True)
@@ -189,7 +190,7 @@ def _parse_files(
                     has_markers = True
                     if not requirement.marker.evaluate(environment=target.environment):
                         continue
-                item = _Requirement(requirement, hashes)
+                item = _Requirement(requirement, hashes, name)
                 if constrained:
                     if requirement.extras:
                         raise InventoryError("Constraints cannot request extras")
