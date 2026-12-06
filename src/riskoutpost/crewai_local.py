@@ -5,7 +5,7 @@ import threading
 from contextlib import redirect_stdout
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from crewai.llms.base_llm import BaseLLM
 from crewai.tools import BaseTool
@@ -229,6 +229,8 @@ class LocalCrewAICIEvidenceWorkflow:
         dependencies: list[DependencyRecord],
         gateway: LocalAgentTools,
         llm: BaseLLM,
+        *,
+        mode: Literal["ci", "triage"] = "ci",
     ) -> None:
         """Bind the run to the CLI-selected repository, inventory, and model."""
         self._repository = repository
@@ -237,6 +239,7 @@ class LocalCrewAICIEvidenceWorkflow:
         self._dependencies = dependencies
         self._gateway = gateway
         self._llm = llm
+        self._mode = mode
 
     def collect(self, repository: str, commit_sha: str | None) -> CIEvidence:
         """Investigate with CrewAI and convert independently observed evidence."""
@@ -246,7 +249,7 @@ class LocalCrewAICIEvidenceWorkflow:
 
         with redirect_stdout(sys.stderr):
             result = investigate(
-                mode="ci",
+                mode=self._mode,
                 snapshot_root=self._repository,
                 manifest=self._manifest,
                 gateway=self._gateway,
@@ -254,4 +257,4 @@ class LocalCrewAICIEvidenceWorkflow:
                 dependencies=self._dependencies,
                 verbose=True,
             )
-        return CrewAICIEvidenceWorkflow._convert(commit_sha, result)
+        return CrewAICIEvidenceWorkflow._convert(commit_sha, result, mode=self._mode)

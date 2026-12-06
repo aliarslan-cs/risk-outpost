@@ -21,10 +21,14 @@ from riskoutpost.domain.models import (
     AdvisoryEvidence,
     CandidateFix,
     DependencyRecord,
+    EpssEvidence,
     EvidenceProvenance,
+    KevEvidence,
     ValidationState,
 )
 from riskoutpost.intelligence.cache import CachedResult, IntelligenceCache
+from riskoutpost.intelligence.epss import EPSSError, EPSSResult
+from riskoutpost.intelligence.kev import KEVError, KEVResult
 from riskoutpost.intelligence.osv import OSVError
 from riskoutpost.settings import Settings
 
@@ -316,6 +320,111 @@ def test_crew_ci_applies_only_matching_risk_acceptances(
     assert report["decision"]["evidence_complete"]
     assert len(report["decision"]["accepted_risks"]) == (1 if matches else 0)
     assert report["decision"]["dependencies"][0]["vulnerabilities"][0]["findings"]
+
+
+@pytest.mark.parametrize("fail_osv", [False, True])
+@pytest.mark.parametrize("fail_intelligence", [False, True])
+def test_manual_triage_ranks_exploitation_and_reports_partial_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_osv: bool, fail_intelligence: bool
+) -> None:
+    """Run a real offline crew and retain ordering and provider failures in JSON."""
+    (tmp_path / "requirements.txt").write_text("", encoding="utf-8")
+    dependencies = [
+        DependencyRecord(name=name, ecosystem="PyPI", version="1", is_direct=True)
+        for name in ("alpha", "beta", "gamma", "delta")
+    ]
+    now = datetime.now(UTC)
+    provenance = EvidenceProvenance(provider="fixture", retrieved_at=now)
+    cves = {
+        name: f"CVE-2025-{1000 + index}"
+        for index, name in enumerate(("alpha", "beta", "gamma", "delta"), 1)
+    }
+    scores = {
+        cves["alpha"]: 0.8,
+        cves["beta"]: 0.9,
+        cves["gamma"]: 0.1,
+        cves["delta"]: 0.3,
+    }
+
+    class TriageCache(OfflineCache):
+        """Return synthetic OSV, EPSS and KEV results."""
+
+        def query_advisories(self, dependency: DependencyRecord) -> CachedResult[list[Any]]:
+            """Omit one advisory lookup when requested."""
+            if fail_osv and dependency.name == "alpha":
+                raise OSVError("fixture OSV failure")
+            return CachedResult(
+                [
+                    AdvisoryEvidence(
+                        advisory_id=f"GHSA-{dependency.name}",
+                        aliases=[cves[dependency.name]],
+                        affected_versions=["1"],
+                        provenance=provenance,
+                    )
+                ],
+                now,
+                0,
+                False,
+            )
+
+        def get_score(self, cve: str) -> CachedResult[EPSSResult]:
+            """Return the chosen score without contacting FIRST."""
+            if fail_intelligence and cve == cves["delta"]:
+                raise EPSSError("fixture EPSS failure")
+            result = EPSSResult(
+                cve_id=cve,
+                score_date=now.date(),
+                evidence=EpssEvidence(score=scores[cve], provenance=provenance),
+                provenance=provenance,
+            )
+            return CachedResult(result, now, 0, False)
+
+        def get_kev(self, cve: str) -> CachedResult[KEVResult]:
+            """Provide a KEV match, non-match, or explicit provider failure."""
+            if fail_intelligence and cve == cves["delta"]:
+                raise KEVError("fixture KEV failure")
+            result = KEVResult(
+                cve_id=cve,
+                catalog_version="fixture",
+                catalog_released_at=now,
+                evidence=KevEvidence(listed=cve == cves["gamma"], provenance=provenance),
+            )
+            return CachedResult(result, now, 0, False)
+
+    model = ScriptedLLM(model="fixture")
+    model._responses = [
+        "Thought: inventory\nAction: inventory_dependencies\nAction Input: {}",
+        'Thought: check advisories\nAction: query_osv_batch\nAction Input: {"start": 0}',
+        "Final Answer: Found advisories.",
+        'Final Answer: {"status":"PASS","rationale":"Review findings","candidates":[]}',
+    ]
+    monkeypatch.setattr(cli, "create_gemini_llm", lambda settings: model)
+    monkeypatch.setattr(cli, "IntelligenceCache", lambda: TriageCache())
+    monkeypatch.setattr(
+        cli,
+        "resolve_requirements",
+        lambda repository, commit, manifest, target, progress: RequirementsResult(
+            dependencies, False
+        ),
+    )
+    output = io.StringIO()
+    args = cli.create_parser().parse_args(["triage", str(tmp_path)])
+
+    assert cli.check_command(args, output) == 0
+    report = json.loads(output.getvalue())
+    names = [item["finding"]["dependency"]["name"] for item in report["ranked_findings"]]
+    expected = (
+        ["gamma", "delta", "beta", "alpha"]
+        if fail_intelligence
+        else ["gamma", "beta", "alpha", "delta"]
+    )
+    assert names == [name for name in expected if name != "alpha" or not fail_osv]
+    assert report["decision"]["decision"]["evidence_complete"] is not fail_osv
+    assert report["intelligence_complete"] is not (fail_osv or fail_intelligence)
+    if fail_intelligence:
+        errors = report["ranked_findings"][1]["intelligence"][0]["errors"]
+        assert errors == {"KEV": "fixture KEV failure", "EPSS": "fixture EPSS failure"}
+    assert model._responses == []
 
 
 @pytest.mark.parametrize("scenario", ["complete", "omitted", "failed"])

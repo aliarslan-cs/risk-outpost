@@ -50,6 +50,7 @@ from riskoutpost.local_ci import (
 )
 from riskoutpost.riskignore import load_risk_acceptances
 from riskoutpost.settings import get_settings
+from riskoutpost.triage import run_triage
 
 _EXIT_CODES = {GateStatus.PASS: 0, GateStatus.WARN: 0, GateStatus.BLOCK: 3}
 
@@ -323,7 +324,7 @@ def _log_evidence_failures(decision: CIDecision) -> None:
 
 
 def check_command(args: argparse.Namespace, output: TextIO | None = None) -> int:
-    """Run the CI evaluation for a local project and return its gate exit code."""
+    """Run a local CI evaluation or manual triage and return its gate exit code."""
     if output is None:
         output = sys.stdout
     repository = Path(args.repository).resolve()
@@ -413,10 +414,38 @@ def check_command(args: argparse.Namespace, output: TextIO | None = None) -> int
             allow_repository_content=args.allow_repository_content,
         )
         workflow = LocalCrewAICIEvidenceWorkflow(
-            repository, args.commit, selected, dependencies, gateway, llm
+            repository,
+            args.commit,
+            selected,
+            dependencies,
+            gateway,
+            llm,
+            mode="triage" if args.command == "triage" else "ci",
         )
         _progress("Starting CrewAI investigation")
     registry = PyPIRegistry()
+    if args.command == "triage":
+        triage = run_triage(
+            repository=str(repository),
+            commit_sha=args.commit,
+            manifest=selected,
+            workflow=workflow,
+            validators={"PyPI": PyPICandidateVersionValidator(registry)},
+            parameters=parameters,
+            policy_version=POLICY_VERSION,
+            analyzer_version=ANALYZER_VERSION,
+            cache=cache,
+            proposed=candidates,
+            risk_acceptances=acceptances,
+        )
+        for warning in inventory_warnings:
+            _progress(f"Inventory warning: {warning}")
+        _log_evidence_failures(triage.decision)
+        if not triage.intelligence_complete:
+            _progress("Triage exploitation intelligence is incomplete; see the report")
+        output.write(triage.model_dump_json(indent=2) + "\n")
+        _progress(f"Triage complete: {triage.decision.decision.status.value}")
+        return _EXIT_CODES[triage.decision.decision.status]
     decision = evaluate_ci(
         repository=str(repository),
         commit_sha=args.commit,
@@ -516,6 +545,21 @@ def create_parser() -> argparse.ArgumentParser:
         help="Allow the model to read Python source files from the selected repository",
     )
     check.set_defaults(func=check_command)
+
+    triage = subparsers.add_parser(
+        "triage", help="Run manual CrewAI triage and export ranked findings as JSON"
+    )
+    triage.add_argument("repository", help="Project directory to investigate")
+    triage.add_argument("--commit", help="Optional full Git commit SHA")
+    triage.add_argument("--manifest", help="Specific manifest file to analyze")
+    triage.add_argument("--policy-file", help="JSON or YAML policy configuration")
+    triage.add_argument("--python-version", help="Target CPython version (MAJOR.MINOR[.PATCH])")
+    triage.add_argument(
+        "--allow-repository-content",
+        action="store_true",
+        help="Allow the model to read Python source files from the selected repository",
+    )
+    triage.set_defaults(func=check_command, ecosystem="PyPI", proposed=None, no_ai=False, json=True)
 
     return parser
 

@@ -218,10 +218,13 @@ tasks:
       - "Correction: previous integration tests did not verify real outcomes. Replaced them with offline CLI-to-policy tests asserting PASS, WARN, strict-evidence BLOCK, invalid-candidate BLOCK, unavailable intelligence, schema, exit codes, unchanged project files, and no network or external command use. The policy is not stubbed. Reachable-exploitation cases are independently covered by CI policy tests; the CLI still lacks call-graph integration. Validation: 326 full-suite tests passed before the final side-effect assertions; the five final integration cases, Ruff and mypy passed."
 
   - id: ARCH-04-05
-    state: Refinement
+    state: In Review
     title: Implement asynchronous vulnerability triage
-    description: Add a scheduled/manual CrewAI-led triage use case that scans selected repositories, reuses CI tools and policy components, and ranks findings using exploitation signals and reachability. Persist or export a structured run result and test ordering and partial-provider failures.
-    llm-comments: []
+    description: Add manual CrewAI-led triage use case that scans selected repositories, reuses CI tools and policy components, and ranks findings using exploitation signals. Persist or export a structured run result and test ordering and partial-provider failures.
+    llm-comments:
+      - "Blocked: this task requires ranking by reachability, but reachability analysis and its domain contracts were removed from the current architecture; the existing CrewAI tools explicitly cannot establish it. Inspected the workflow, domain models, intelligence tools and architecture documentation; no implementation validation was possible. Please clarify whether triage should rank exploitation signals with reachability explicitly unknown, or authorize a separate trusted reachability integration before retrying."
+      - "User removed the reachability requirement; continuing with exploitation signals."
+      - "Implemented manual CrewAI triage with JSON export, independently tracked CI evidence and candidate validation, and per-CVE KEV/EPSS signals with explicit partial-provider failures. Ranking assumption: KEV matches first, unknown KEV next, then non-matches; higher available EPSS scores break ties. One repository is scanned per invocation. Validation: 117 offline CrewAI, CI and CLI tests, mypy, Ruff lint, formatting and git diff --check passed. No live Gemini or provider calls were made."
 
   - id: ARCH-03-10
     state: Done

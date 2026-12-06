@@ -3,7 +3,7 @@
 import json
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from crewai.llms.base_llm import BaseLLM
 
@@ -82,10 +82,12 @@ class CrewAICIEvidenceWorkflow:
         return self._convert(commit_sha, result)
 
     @staticmethod
-    def _convert(commit_sha: str | None, result: InvestigationResult) -> CIEvidence:
+    def _convert(
+        commit_sha: str | None, result: InvestigationResult, *, mode: Literal["ci", "triage"] = "ci"
+    ) -> CIEvidence:
         """Convert observed tool results without trusting agent assertions."""
-        if result.mode != "ci":
-            raise ValueError("CI evaluation requires a CI investigation")
+        if result.mode != mode:
+            raise ValueError(f"{mode} evaluation requires a {mode} investigation")
         records = {
             _key(item.request.name, item.request.arguments): item for item in result.evidence
         }

@@ -172,6 +172,24 @@ Run `riskoutpost --help` or `riskoutpost check --help` for the full option list.
 If the `riskoutpost` command is not found, activate the virtual environment or run
 `python -m riskoutpost.cli check ...` instead.
 
+### Manual triage
+
+Run `riskoutpost triage <repository> --python-version 3.12.0 > triage.json` to
+export a CrewAI investigation and ranked findings as JSON. Run it once per
+selected repository. The command accepts `--commit`, `--manifest`,
+`--policy-file`, and `--allow-repository-content` like `check`; it requires
+Gemini and sends dependency data to the same providers.
+
+The report contains the independently evaluated CI decision and
+`ranked_findings` with per-CVE EPSS and KEV evidence. Known KEV matches rank
+first, unknown KEV next, and confirmed non-matches last; within each group,
+higher available EPSS scores rank first, with finding IDs breaking ties.
+Missing CVE aliases, absent scores, unavailable intelligence, and incomplete
+required evidence set `intelligence_complete` to false; provider errors are
+retained per CVE. Unknown intelligence is not proof of safety. Triage exit codes
+follow the deterministic CI decision; partial optional intelligence does not
+change that decision. Candidate versions are validated but not applied.
+
 ### Exit codes
 
 | Code | Meaning |
