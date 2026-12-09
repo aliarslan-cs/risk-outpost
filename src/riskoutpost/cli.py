@@ -23,6 +23,7 @@ from riskoutpost.analysis.requirements_resolution import (
     RequirementsResolutionError,
     RequirementsResult,
     resolve_lockfile_upgrade,
+    resolve_project,
     resolve_requirements,
 )
 from riskoutpost.ci import evaluate_ci
@@ -202,6 +203,10 @@ def _json_report(
                     upgrades[key] = resolve_lockfile_upgrade(
                         repository, commit, manifest, target, (root.name, candidate)
                     )
+                elif Path(manifest).name == "pyproject.toml":
+                    upgrades[key] = resolve_project(
+                        repository, commit, manifest, target, upgrade=(root.name, candidate)
+                    )
                 else:
                     upgrades[key] = resolve_requirements(
                         repository, commit, manifest, target, upgrade=(root.name, candidate)
@@ -355,17 +360,22 @@ def check_command(args: argparse.Namespace, output: TextIO | None = None) -> int
         proposals = _parse_proposed_versions(args.proposed)
         inventory_warnings: list[str] = []
         parents: dict[str, set[str]] = {}
-        if Path(selected).suffix.casefold() in {".txt", ".in"}:
-            _progress(f"Resolving requirements for Python {target.version} on this platform")
-            resolved = resolve_requirements(
-                repository, args.commit, selected, target, progress=_progress
-            )
+        if (
+            Path(selected).suffix.casefold() in {".txt", ".in"}
+            or Path(selected).name == "pyproject.toml"
+        ):
+            is_project = Path(selected).name == "pyproject.toml"
+            label = "project dependencies" if is_project else "requirements"
+            _progress(f"Resolving {label} for Python {target.version} on this platform")
+            resolver = resolve_project if is_project else resolve_requirements
+            resolved = resolver(repository, args.commit, selected, target, progress=_progress)
             dependencies = resolved.dependencies
             parents = resolved.parents
             if resolved.assumed:
                 inventory_warnings.append(
-                    "Requirements were resolved for the scanner environment; selected versions "
-                    "may differ from the installed deployment."
+                    f"{'Project dependencies' if is_project else 'Requirements'} were resolved "
+                    "for the scanner environment; selected versions may differ from the "
+                    "installed deployment."
                 )
         elif args.commit:
             dependencies = inventory_at_commit(

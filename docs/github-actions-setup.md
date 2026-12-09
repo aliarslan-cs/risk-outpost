@@ -14,7 +14,6 @@ Add the RiskOutpost check to your GitHub Actions workflow:
   with:
     directory: path/to/python-project
     ecosystem: PyPI
-    json-output: 'true'
 ```
 
 Check out the repository before this step. Set `directory` to the Python
@@ -38,9 +37,14 @@ Use `no-ai: 'true'` instead of the Gemini secret for a deterministic check.
 ## Outputs
 
 - **status**: Gate decision status (`PASS`, `WARN`, `BLOCK`, or `UNKNOWN` on error)
-- **report**: Full JSON report; also uploaded as the `riskoutpost-report` artifact
 
-The JSON report uses schema `4.0` and groups findings by dependency and version.
+The action prints a summary in the workflow log and does not upload an artifact.
+The summary groups vulnerabilities under their direct dependencies, labels each
+as direct or indirect, and shows dependency paths, advisory IDs, proposed direct
+upgrades and whether they cover all findings for the affected dependency.
+An upgrade proposal is not proof of deployment compatibility.
+Set `json-output: 'true'` to print the full JSON report instead. The report uses
+schema `4.0` and groups findings by dependency and version.
 See the [CLI guide](../tests/README.md#2-run-the-cli-against-a-local-project)
 for the report structure and failure logs.
 
@@ -75,7 +79,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       
       - name: Evaluate dependencies
         id: check
@@ -84,7 +88,6 @@ jobs:
           RISKOUTPOST_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         with:
           directory: path/to/python-project
-          json-output: 'true'
 ```
 
 ## Security Considerations
@@ -96,7 +99,7 @@ jobs:
   package names, ecosystems and versions to OSV. AI runs send inventory,
   tool results and reasoning to Gemini. Source is sent only if
   `allow-repository-content` is enabled; enable it only for authorized data.
-  Reports can contain project paths and finding details; control access to them.
+  Logs can contain project paths and finding details; control access to them.
 - `.riskignore` entries make matching findings warn instead of block. Protect
   changes with independent review; see
   [risk acceptance](../tests/README.md#accepting-an-individual-risk).
@@ -173,7 +176,7 @@ The action installs Python 3.12 automatically. Ensure your runner supports it.
 
 Verify the repository URL and ref are correct. Check GitHub token permissions if installing from a private repository.
 
-### Empty report output
+### No decision in the log
 
 Ensure the directory contains a supported manifest and any optional commit is available.
 

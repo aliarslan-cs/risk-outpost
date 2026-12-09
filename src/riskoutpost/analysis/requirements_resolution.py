@@ -6,6 +6,7 @@ import posixpath
 import re
 import sys
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from email.parser import BytesParser
 from pathlib import Path
@@ -33,7 +34,12 @@ from resolvelib import (
 from resolvelib.structs import RequirementInformation
 
 from riskoutpost.analysis.project_metadata import _MAX_TOTAL, SnapshotError, _fetch, _project_file
-from riskoutpost.analysis.python_inventory import InventoryError, _read_toml, _root_requirements
+from riskoutpost.analysis.python_inventory import (
+    InventoryError,
+    _merge_records,
+    _read_toml,
+    _root_requirements,
+)
 from riskoutpost.analysis.python_target import PythonTarget, python_target
 from riskoutpost.domain.models import DependencyRecord, DependencyScope
 
@@ -60,6 +66,7 @@ class _Requirement:
     requirement: Requirement
     hashes: frozenset[str] = frozenset()
     source: str | None = None
+    scope: DependencyScope = DependencyScope.UNKNOWN
 
 
 @dataclass(frozen=True)
@@ -549,6 +556,29 @@ def resolve_requirements(
     )
     if no_index:
         raise InventoryError("--no-index is unsupported; resolution requires PyPI metadata")
+    return _resolve(
+        roots,
+        constraints,
+        require_hashes,
+        allow_prereleases,
+        has_markers,
+        target,
+        progress,
+        upgrade,
+    )
+
+
+def _resolve(
+    roots: list[_Requirement],
+    constraints: dict[str, list[_Requirement]],
+    require_hashes: bool,
+    allow_prereleases: bool,
+    has_markers: bool,
+    target: PythonTarget,
+    progress: Callable[[str], None] | None,
+    upgrade: tuple[str, str] | None,
+) -> RequirementsResult:
+    """Resolve parsed roots and preserve their dependency scopes and graph."""
     if upgrade is not None:
         name, version = upgrade
         if require_hashes:
@@ -561,7 +591,13 @@ def resolve_requirements(
             original = item.requirement
             if canonicalize_name(original.name) == name:
                 extras = f"[{','.join(sorted(original.extras))}]" if original.extras else ""
-                replacement.append(_Requirement(Requirement(f"{original.name}{extras}=={version}")))
+                replacement.append(
+                    _Requirement(
+                        Requirement(f"{original.name}{extras}=={version}"),
+                        source=item.source,
+                        scope=item.scope,
+                    )
+                )
             else:
                 replacement.append(item)
         roots = replacement
@@ -596,16 +632,38 @@ def resolve_requirements(
             if not pinned:
                 raise InventoryError(f"Hash-checking mode requires an exact pinned hash for {name}")
     direct = {canonicalize_name(item.requirement.name) for item in roots}
-    dependencies = [
-        DependencyRecord(
-            name=name,
-            ecosystem="PyPI",
-            version=str(candidate.version),
-            scope=DependencyScope.UNKNOWN,
-            is_direct=name in direct,
-        )
-        for name, candidate in sorted(result.mapping.items())
-    ]
+    parents: dict[str, set[str]] = {}
+    children: dict[str, set[str]] = {}
+    for name, criterion in result.criteria.items():
+        for information in criterion.information:
+            if information.parent is not None:
+                parent = information.parent.name
+                parents.setdefault(name, set()).add(parent)
+                children.setdefault(parent, set()).add(name)
+    scopes: dict[str, set[DependencyScope]] = {}
+    pending: deque[tuple[str, DependencyScope]] = deque(
+        (canonicalize_name(item.requirement.name), item.scope) for item in roots
+    )
+    while pending:
+        name, scope = pending.popleft()
+        seen = scopes.setdefault(name, set())
+        if scope in seen:
+            continue
+        seen.add(scope)
+        pending.extend((child, scope) for child in children.get(name, set()))
+    dependencies = _merge_records(
+        [
+            DependencyRecord(
+                name=name,
+                ecosystem="PyPI",
+                version=str(candidate.version),
+                scope=scope,
+                is_direct=name in direct,
+            )
+            for name, candidate in sorted(result.mapping.items())
+            for scope in scopes.get(name, {DependencyScope.UNKNOWN})
+        ]
+    )
     pins: dict[str, Version] = {
         canonicalize_name(item.requirement.name): Version(spec.version)
         for item in [*roots, *(entry for group in constraints.values() for entry in group)]
@@ -617,12 +675,45 @@ def resolve_requirements(
         or provider.has_markers
         or any(pins.get(name) != candidate.version for name, candidate in result.mapping.items())
     )
-    parents: dict[str, set[str]] = {}
-    for name, criterion in result.criteria.items():
-        for information in criterion.information:
-            if information.parent is not None:
-                parents.setdefault(name, set()).add(information.parent.name)
     return RequirementsResult(dependencies, assumed, parents)
+
+
+def resolve_project(
+    repository: Path,
+    commit: str | None,
+    manifest: str,
+    target: PythonTarget | None = None,
+    progress: Callable[[str], None] | None = None,
+    *,
+    upgrade: tuple[str, str] | None = None,
+) -> RequirementsResult:
+    """Resolve supported project declarations and their PyPI transitives."""
+    target = target or python_target(None)
+    try:
+        content = _project_file(repository, commit, manifest)
+    except SnapshotError as exc:
+        raise InventoryError(f"Cannot read project manifest: {exc}") from exc
+    if content is None:
+        raise InventoryError(f"Project manifest not found: {manifest}")
+    with TemporaryDirectory(prefix="riskoutpost-project-") as directory:
+        path = Path(directory) / "pyproject.toml"
+        path.write_bytes(content)
+        declarations = _root_requirements(path, allow_variants=True)
+        tool = _read_toml(path).get("tool", {})
+        uv_options = set(tool.get("uv", {})) - {"managed", "package"}
+        if uv_options:
+            raise InventoryError(
+                "Cannot simulate uv configuration: " + ", ".join(sorted(uv_options))
+            )
+        if tool.get("poetry", {}).get("source"):
+            raise InventoryError("Cannot simulate Poetry package sources")
+    has_markers = any(requirement.marker is not None for requirement, _ in declarations)
+    roots = [
+        _Requirement(requirement, source=manifest, scope=scope)
+        for requirement, scope in declarations
+        if requirement.marker is None or requirement.marker.evaluate(environment=target.environment)
+    ]
+    return _resolve(roots, {}, False, False, has_markers, target, progress, upgrade)
 
 
 def resolve_lockfile_upgrade(
@@ -634,27 +725,4 @@ def resolve_lockfile_upgrade(
 ) -> RequirementsResult:
     """Re-resolve supported project declarations without modifying the lockfile."""
     project = posixpath.join(posixpath.dirname(manifest), "pyproject.toml")
-    try:
-        content = _project_file(repository, commit, project)
-    except SnapshotError as exc:
-        raise InventoryError(f"Cannot read project manifest: {exc}") from exc
-    if content is None:
-        raise InventoryError("Lockfile requires an adjacent pyproject.toml")
-    with TemporaryDirectory(prefix="riskoutpost-upgrade-") as directory:
-        root = Path(directory)
-        project_path = root / "pyproject.toml"
-        project_path.write_bytes(content)
-        declarations = _root_requirements(project_path)
-        tool = _read_toml(project_path).get("tool", {})
-        uv_options = set(tool.get("uv", {})) - {"managed", "package"}
-        if uv_options:
-            raise InventoryError(
-                "Cannot simulate uv configuration: " + ", ".join(sorted(uv_options))
-            )
-        if tool.get("poetry", {}).get("source"):
-            raise InventoryError("Cannot simulate Poetry package sources")
-        requirements = root / "requirements.txt"
-        requirements.write_text(
-            "".join(f"{requirement}\n" for requirement, _ in declarations), encoding="utf-8"
-        )
-        return resolve_requirements(root, None, "requirements.txt", target, upgrade=upgrade)
+    return resolve_project(repository, commit, project, target, upgrade=upgrade)

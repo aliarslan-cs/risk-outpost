@@ -263,3 +263,28 @@ def test_lockfile_proposal_points_to_project_declaration(tmp_path: Path) -> None
     )
     result = assess(tmp_path, finding(), [[ROOT]], manifest="uv.lock")
     assert result.proposals[0].affected_manifests == ["pyproject.toml"]
+
+
+def test_project_extras_support_indirect_upgrade_simulation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Trace an extra-bearing declaration and re-resolve its direct upgrade."""
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\ndependencies = [\"root[feature]>=1,<2; python_version >= '3.12'\"]\n",
+        encoding="utf-8",
+    )
+    called: list[str] = []
+
+    def resolve(repository, commit, manifest, target, *, upgrade):
+        called.append(manifest)
+        assert upgrade == ("root", "2")
+        return RequirementsResult(
+            [ROOT.model_copy(update={"version": "2"}), CHILD.model_copy(update={"version": "2"})],
+            False,
+        )
+
+    monkeypatch.setattr("riskoutpost.remediation.resolve_project", resolve)
+    result = assess(tmp_path, finding(CHILD), [[ROOT, CHILD]], manifest="pyproject.toml")
+    assert called == ["pyproject.toml"]
+    assert result.proposals[0].target_version == "2"
+    assert result.proposals[0].affected_manifests == ["pyproject.toml"]

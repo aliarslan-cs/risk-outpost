@@ -17,6 +17,7 @@ from riskoutpost.analysis.requirements_resolution import (
     RequirementsResult,
     _parse_files,
     resolve_lockfile_upgrade,
+    resolve_project,
     resolve_requirements,
 )
 from riskoutpost.domain.models import (
@@ -81,8 +82,12 @@ def _owners(
     with TemporaryDirectory(prefix="riskoutpost-declarations-") as directory:
         path = Path(directory) / "pyproject.toml"
         path.write_bytes(content)
-        project_roots = _root_requirements(path)
+        project_roots = _root_requirements(path, allow_variants=True)
     for requirement, _ in project_roots:
+        if requirement.marker is not None and not requirement.marker.evaluate(
+            environment=target.environment
+        ):
+            continue
         declarations.setdefault(canonicalize_name(requirement.name), []).append(
             (project, requirement)
         )
@@ -239,6 +244,8 @@ def _propose_indirect(
             upgrade = (root.name, version)
             if Path(manifest).name in {"uv.lock", "poetry.lock"}:
                 resolved = resolve_lockfile_upgrade(repository, commit, manifest, target, upgrade)
+            elif Path(manifest).name == "pyproject.toml":
+                resolved = resolve_project(repository, commit, manifest, target, upgrade=upgrade)
             else:
                 resolved = resolve_requirements(
                     repository, commit, manifest, target, upgrade=upgrade

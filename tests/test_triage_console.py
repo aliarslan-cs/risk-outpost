@@ -122,6 +122,13 @@ class _NoToolLLM(BaseLLM):
         ),
         (
             "pyproject.toml",
+            "[project]\ndependencies = ["
+            "\"private-example[feature]>=1; python_version >= '3.12'\"]\n",
+            "[project]\ndependencies = ["
+            '"private-example[feature]==2; python_version >= \\"3.12\\""]\n',
+        ),
+        (
+            "pyproject.toml",
             '[tool.poetry.dependencies]\nprivate-example = "^1.0"\n',
             '[tool.poetry.dependencies]\nprivate-example = "2"\n',
         ),

@@ -1,21 +1,27 @@
 """Exercise recursive requirements resolution with mocked PyPI metadata."""
 
 import hashlib
+import io
 import json
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
 
+from riskoutpost import cli
 from riskoutpost.analysis import requirements_resolution
 from riskoutpost.analysis.python_inventory import InventoryError
 from riskoutpost.analysis.python_target import python_target
 from riskoutpost.analysis.requirements_resolution import (
     RequirementsResolutionError,
     resolve_lockfile_upgrade,
+    resolve_project,
     resolve_requirements,
 )
+from riskoutpost.domain.models import DependencyScope
+from riskoutpost.intelligence.cache import CachedResult
 
 
 @pytest.fixture
@@ -68,6 +74,13 @@ def index(monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, list[dict]], list[
     publish("child", "2.0")
     publish("optional", "1.0", sdist=True)
     publish("windows-only", "1.0")
+    publish(
+        "crewai",
+        "1.15.45",
+        ("google-sdk>=1; extra == 'google-genai'",),
+        extras=("google-genai",),
+    )
+    publish("google-sdk", "1.0")
 
     def fetch(url: str, limit: int) -> bytes:
         """Serve only Simple JSON and sidecar requests, never distributions."""
@@ -100,6 +113,134 @@ def test_recursive_resolution_uses_sidecars_and_extras(
     assert all(
         url.startswith("https://pypi.org/simple/") or url.endswith(".metadata") for url in index[1]
     )
+
+
+def test_project_resolves_extras_markers_ranges_and_scopes(
+    tmp_path: Path, index: tuple[dict[str, list[dict]], list[str]]
+) -> None:
+    """Resolve active project roots and propagate their scopes through the graph."""
+    project = tmp_path / "pyproject.toml"
+    project.write_text(
+        """
+[project]
+dependencies = [
+  "root[feature]>=1,<2; python_version >= '3.12'",
+  "missing==1; python_version < '3.0'",
+]
+[project.optional-dependencies]
+cli = ["windows-only==1.0"]
+[dependency-groups]
+test = ["child>=2"]
+""",
+        encoding="utf-8",
+    )
+    result = resolve_project(tmp_path, None, "pyproject.toml", python_target("3.12"))
+    dependencies = {item.name: item for item in result.dependencies}
+    assert set(dependencies) == {"root", "child", "optional", "windows-only"}
+    assert dependencies["root"].version == "1.0"
+    assert dependencies["root"].scope is DependencyScope.RUNTIME
+    assert dependencies["optional"].scope is DependencyScope.RUNTIME
+    assert not dependencies["optional"].is_direct
+    assert dependencies["child"].is_direct
+    assert dependencies["child"].scope is DependencyScope.RUNTIME
+    assert result.parents["optional"] == {"root"}
+    assert result.assumed
+    assert not any("/missing/" in url for url in index[1])
+
+
+def test_project_propagates_optional_and_test_scopes(
+    tmp_path: Path, index: tuple[dict[str, list[dict]], list[str]]
+) -> None:
+    """Keep distinct declaration scopes when dependencies do not share paths."""
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\ndependencies = ["root==2.0"]\n'
+        '[project.optional-dependencies]\ncli = ["optional==1.0"]\n'
+        '[dependency-groups]\ntest = ["windows-only==1.0"]\n',
+        encoding="utf-8",
+    )
+    result = resolve_project(tmp_path, None, "pyproject.toml")
+    scopes = {item.name: item.scope for item in result.dependencies}
+    assert scopes["root"] is DependencyScope.RUNTIME
+    assert scopes["child"] is DependencyScope.RUNTIME
+    assert scopes["optional"] is DependencyScope.OPTIONAL
+    assert scopes["windows-only"] is DependencyScope.TEST
+
+
+def test_project_upgrade_preserves_extras_and_does_not_change_manifest(
+    tmp_path: Path, index: tuple[dict[str, list[dict]], list[str]]
+) -> None:
+    """Re-resolve an upgraded TOML root with its requested extras."""
+    project = tmp_path / "pyproject.toml"
+    original = '[project]\ndependencies = ["root[feature]>=1,<2"]\n'
+    project.write_text(original, encoding="utf-8")
+    result = resolve_project(tmp_path, None, "pyproject.toml", upgrade=("root", "2.0"))
+    assert {item.name: item.version for item in result.dependencies} == {
+        "root": "2.0",
+        "child": "2.0",
+    }
+    assert result.parents["child"] == {"root"}
+    assert project.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize(
+    ("declarations", "message"),
+    [
+        ('dependencies = ["root @ https://example.invalid/root.whl"]', "direct URLs"),
+        ('dependencies = ["root[missing]==1.0"]', "cannot be resolved"),
+    ],
+)
+def test_project_rejects_unsupported_or_unresolvable_inputs(
+    tmp_path: Path, index: tuple[dict[str, list[dict]], list[str]], declarations: str, message: str
+) -> None:
+    """Do not skip direct URLs or extras absent from the distribution metadata."""
+    (tmp_path / "pyproject.toml").write_text(f"[project]\n{declarations}\n", encoding="utf-8")
+    with pytest.raises(InventoryError, match=message):
+        resolve_project(tmp_path, None, "pyproject.toml")
+
+
+def test_project_resolution_uses_committed_toml(
+    tmp_path: Path, index: tuple[dict[str, list[dict]], list[str]]
+) -> None:
+    """Resolve the selected commit instead of a modified working-tree manifest."""
+    project = tmp_path / "pyproject.toml"
+    project.write_text('[project]\ndependencies = ["root[feature]==1.0"]\n', encoding="utf-8")
+    for args in (
+        ["init", "-q"],
+        ["add", "pyproject.toml"],
+        ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "test"],
+    ):
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True)
+    commit = subprocess.check_output(
+        ["git", "-C", str(tmp_path), "rev-parse", "HEAD"], text=True
+    ).strip()
+    project.write_text('[project]\ndependencies = ["missing==1"]\n', encoding="utf-8")
+    result = resolve_project(tmp_path, commit, "pyproject.toml")
+    assert {item.name for item in result.dependencies}.issuperset({"root", "optional"})
+    assert not any("/missing/" in url for url in index[1])
+
+
+def test_cli_scans_project_extras_using_the_real_resolver(
+    tmp_path: Path, index: tuple[dict[str, list[dict]], list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Scan TOML roots and their extra dependencies without contacting providers."""
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\ndependencies = ["crewai[google-genai]==1.15.45"]\n', encoding="utf-8"
+    )
+    observed: list[str] = []
+
+    class OfflineCache:
+        ttl_seconds = 3600
+
+        def query_advisories(self, dependency):
+            observed.append(dependency.name)
+            return CachedResult([], datetime.now(UTC), 0, False)
+
+    monkeypatch.setattr(cli, "IntelligenceCache", lambda: OfflineCache())
+    args = cli.create_parser().parse_args(["check", str(tmp_path), "--no-ai", "--json"])
+    output = io.StringIO()
+    assert cli.check_command(args, output) == 0
+    assert json.loads(output.getvalue())["decision"]["status"] == "PASS"
+    assert set(observed) == {"crewai", "google-sdk"}
 
 
 def test_large_requirements_resolve_without_fixed_count_limits(

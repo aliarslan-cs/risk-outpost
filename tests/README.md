@@ -297,7 +297,22 @@ the font and license are bundled with the application.
 - **Do not use the result as a security gate yet.** Treat `WARN` as "needs review",
   not as a pass.
 
-### Requirements files
+### Python project and requirements files
+
+When `pyproject.toml` is selected, the CLI resolves supported PEP 621 and simple
+Poetry declarations against PyPI, including version ranges, requested extras,
+environment markers, and transitive dependencies. Runtime, optional and
+dependency-group declarations are resolved together; incompatible groups fail
+explicitly. Scope is propagated from each direct dependency to its transitives.
+No project file is changed and no lockfile is generated.
+
+Auto-detection prefers `uv.lock`, then `poetry.lock`, then `requirements.txt`,
+then `pyproject.toml`. Lockfile inventory remains limited to supported,
+unambiguous graphs and rejects conditional edges and extras or markers in
+project declarations. Select `--manifest pyproject.toml` to resolve declarations
+instead of the lockfile; that result may differ from the locked installation.
+Dynamic declarations, direct URLs, custom sources and unsupported uv or Poetry
+configuration remain explicit errors.
 
 The CLI resolves `requirements.txt` from PyPI, including transitive dependencies,
 version ranges, extras, environment markers, `-r` includes and `-c` constraints.

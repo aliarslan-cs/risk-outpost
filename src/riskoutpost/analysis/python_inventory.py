@@ -35,7 +35,7 @@ def _version(value: object, context: str) -> str:
         raise InventoryError(f"{context}: invalid package version {value!r}") from exc
 
 
-def _requirement(value: object, context: str) -> Requirement:
+def _requirement(value: object, context: str, *, allow_variants: bool = False) -> Requirement:
     """Parse a simple PEP 508 requirement or reject unsupported variants."""
     if not isinstance(value, str):
         raise InventoryError(f"{context}: requirement must be a string")
@@ -43,8 +43,10 @@ def _requirement(value: object, context: str) -> Requirement:
         requirement = Requirement(value)
     except InvalidRequirement as exc:
         raise InventoryError(f"{context}: invalid requirement {value!r}") from exc
-    if requirement.marker is not None or requirement.extras or requirement.url:
-        raise InventoryError(f"{context}: markers, extras and URLs are not supported: {value!r}")
+    if requirement.url:
+        raise InventoryError(f"{context}: direct URLs are not supported")
+    if not allow_variants and (requirement.marker is not None or requirement.extras):
+        raise InventoryError(f"{context}: markers and extras are not supported: {value!r}")
     return requirement
 
 
@@ -88,7 +90,9 @@ def _poetry_specifier(value: str, context: str) -> SpecifierSet:
         raise InventoryError(f"{context}: unsupported constraint {value!r}") from exc
 
 
-def _root_requirements(path: Path) -> list[tuple[Requirement, DependencyScope]]:
+def _root_requirements(
+    path: Path, *, allow_variants: bool = False
+) -> list[tuple[Requirement, DependencyScope]]:
     """Read supported PEP 621 and Poetry dependency declarations."""
     data = _read_toml(path)
     project = data.get("project")
@@ -112,7 +116,9 @@ def _root_requirements(path: Path) -> list[tuple[Requirement, DependencyScope]]:
         if not isinstance(values, list):
             raise InventoryError(f"{path}: {context} must be a list")
         for value in values:
-            roots.append((_requirement(value, f"{path}: {context}"), scope))
+            roots.append(
+                (_requirement(value, f"{path}: {context}", allow_variants=allow_variants), scope)
+            )
 
     def add_poetry(values: object, scope: DependencyScope, context: str) -> None:
         """Parse simple Poetry dependency entries with PEP 440 constraints."""
@@ -124,7 +130,14 @@ def _root_requirements(path: Path) -> list[tuple[Requirement, DependencyScope]]:
             if not isinstance(constraint, str):
                 raise InventoryError(f"{path}: unsupported Poetry dependency {name!r}")
             suffix = str(_poetry_specifier(constraint, f"{path}: {context}.{name}"))
-            roots.append((_requirement(f"{name}{suffix}", f"{path}: {context}"), scope))
+            roots.append(
+                (
+                    _requirement(
+                        f"{name}{suffix}", f"{path}: {context}", allow_variants=allow_variants
+                    ),
+                    scope,
+                )
+            )
 
     # PEP 621 takes precedence over Poetry's legacy declarations when both exist.
     if project is not None:

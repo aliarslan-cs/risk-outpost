@@ -47,9 +47,6 @@ outputs:
   status:
     description: 'Gate decision status: PASS, WARN, BLOCK, or UNKNOWN on error'
     value: ${{ steps.riskoutpost.outputs.status }}
-  report:
-    description: 'Full JSON evaluation report'
-    value: ${{ steps.riskoutpost.outputs.report }}
 
 runs:
   using: 'composite'
@@ -107,7 +104,6 @@ runs:
         python - <<'PY'
         import json
         import os
-        import uuid
         from pathlib import Path
 
         from riskoutpost.cli import _format_human_readable
@@ -127,22 +123,46 @@ runs:
             status, report, exit_code = "UNKNOWN", None, exit_code or 1
         else:
             print(text if os.environ["RO_JSON_OUTPUT"] == "true" else _format_human_readable(report))
+            if os.environ["RO_JSON_OUTPUT"] != "true":
+                groups = report["decision"]["dependencies"]
+                print(f"\nAffected direct dependencies: {len(groups)}")
+                for group in groups:
+                    direct = group["dependency"]
+                    print(f"\nDirect dependency: {direct['name']}=={direct['version']}")
+                    for vulnerability in group["vulnerabilities"]:
+                        affected = vulnerability["dependency"]
+                        print(
+                            f"  [{vulnerability['type'].upper()}] "
+                            f"{affected['name']}=={affected['version']}"
+                        )
+                        path = " -> ".join(
+                            f"{item['name']}=={item['version']}"
+                            for item in vulnerability["path"]
+                        )
+                        print(f"    Dependency path: {path}")
+                        advisories = ", ".join(
+                            finding["advisory"]["advisory_id"]
+                            for finding in vulnerability["findings"]
+                        )
+                        print(f"    Advisories: {advisories}")
+                        fix = vulnerability["direct_dependency_proposed_fix_version"]
+                        if fix is None:
+                            print("    Direct dependency upgrade: no verified proposal available")
+                        else:
+                            print(f"    Proposed direct dependency upgrade: {direct['name']}=={fix}")
+                            coverage = (
+                                "all findings for this affected dependency"
+                                if vulnerability["covers_all_findings"]
+                                else "only some findings for this affected dependency"
+                            )
+                            print(f"    Fix coverage: {coverage}")
+                        affected_fix = affected["proposed_fix_version"]
+                        if affected_fix is not None:
+                            print(f"    Proposed affected dependency fix: {affected['name']}=={affected_fix}")
 
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             output.write(f"status={status}\nexit_code={exit_code}\n")
-            if report is not None:
-                delimiter = f"RISKOUTPOST_{uuid.uuid4().hex}"
-                output.write(f"report<<{delimiter}\n{text.rstrip()}\n{delimiter}\n")
-                output.write(f"report_path={os.environ['RO_REPORT']}\n")
         PY
-
-    - name: Upload RiskOutpost report
-      if: always() && steps.riskoutpost.outputs.report_path != ''
-      uses: actions/upload-artifact@v4
-      with:
-        name: riskoutpost-report
-        path: ${{ steps.riskoutpost.outputs.report_path }}
-        if-no-files-found: error
 
     - name: Enforce RiskOutpost result
       if: always()
