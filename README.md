@@ -109,6 +109,11 @@ references, and retrieval provenance. Fixed boundaries are evidence, not proof t
 a candidate version is safe; Git commit boundaries are not package versions.
 Empty results mean no advisories were returned; unavailable, incomplete, or
 malformed responses raise `OSVError` instead.
+Transient OSV request failures are retried up to twice per page with short
+backoff. A `Retry-After` delay over 10 seconds is not retried; permanent HTTP
+errors, TLS errors, and malformed responses are not retried. Each attempt uses
+the configured provider timeout, and exhausted retries still produce incomplete
+evidence rather than a clean result.
 
 ## NVD CVSS intelligence
 

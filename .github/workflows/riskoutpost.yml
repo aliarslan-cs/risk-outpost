@@ -1,0 +1,19 @@
+name: RiskOutpost
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Scan repository dependencies
+        uses: ./.github/actions/riskoutpost-check
+        with:
+          directory: .
+          manifest: pyproject.toml
+          python-version: '3.12'
+          no-ai: 'true'

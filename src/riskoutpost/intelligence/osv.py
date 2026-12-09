@@ -1,10 +1,14 @@
 """Retrieve and normalize vulnerability evidence from OSV.dev."""
 
 import json
+import logging
 import math
+import ssl
+import time
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Annotated, Literal, Self
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
@@ -29,6 +33,10 @@ from riskoutpost.domain.models import (
 from riskoutpost.settings import get_settings
 
 _QUERY_URL = "https://api.osv.dev/v1/query"
+_LOGGER = logging.getLogger(__name__)
+_RETRY_DELAYS = (0.5, 1.0)
+_MAX_RETRY_DELAY = 10.0
+_RETRYABLE_HTTP_CODES = {408, 429, 500, 502, 503, 504}
 _NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
@@ -107,6 +115,52 @@ class _Response(BaseModel):
     next_page_token: _NonEmpty | None = None
 
 
+def _retry_delay(exc: OSError, delay: float) -> float | None:
+    """Return a bounded delay for transient errors, respecting Retry-After."""
+    if isinstance(exc, HTTPError):
+        if exc.code not in _RETRYABLE_HTTP_CODES:
+            return None
+        retry_after = exc.headers.get("Retry-After") if exc.headers else None
+        if retry_after:
+            try:
+                seconds = float(retry_after)
+            except ValueError:
+                try:
+                    retry_at = parsedate_to_datetime(retry_after)
+                    if retry_at.tzinfo is None:
+                        retry_at = retry_at.replace(tzinfo=UTC)
+                    seconds = (retry_at - datetime.now(UTC)).total_seconds()
+                except (TypeError, ValueError, OverflowError):
+                    return None
+            if not math.isfinite(seconds) or seconds > _MAX_RETRY_DELAY:
+                return None
+            delay = max(delay, seconds)
+    elif isinstance(exc, ssl.SSLError) or (
+        isinstance(exc, URLError) and isinstance(exc.reason, ssl.SSLError)
+    ):
+        return None
+    return delay
+
+
+def _request_page(request: Request, timeout: float) -> object:
+    """Request a page, retrying transient failures without returning partial data."""
+    for attempt in range(len(_RETRY_DELAYS) + 1):
+        try:
+            with urlopen(request, timeout=timeout) as response:
+                return json.load(response)
+        except (URLError, TimeoutError, OSError) as exc:
+            delay = (
+                _retry_delay(exc, _RETRY_DELAYS[attempt]) if attempt < len(_RETRY_DELAYS) else None
+            )
+            if delay is None:
+                raise OSVError(f"OSV request failed: {exc}") from exc
+            if isinstance(exc, HTTPError):
+                exc.close()
+            _LOGGER.warning("OSV request failed; retrying in %.1f seconds", delay)
+            time.sleep(delay)
+    raise AssertionError("unreachable")
+
+
 def _matches_package(package: _Package, dependency: DependencyRecord) -> bool:
     """Compare package names using PyPI normalization only for PyPI."""
     if package.ecosystem != dependency.ecosystem:
@@ -183,13 +237,10 @@ def query_advisories(
             method="POST",
         )
         try:
-            with urlopen(request, timeout=timeout) as response:
-                payload = json.load(response)
+            payload = _request_page(request, timeout)
             if not isinstance(payload, dict) or (payload and "vulns" not in payload):
                 raise OSVError("Invalid OSV response: expected an object containing vulns")
             page = _Response.model_validate(payload)
-        except (URLError, TimeoutError, OSError) as exc:
-            raise OSVError(f"OSV request failed: {exc}") from exc
         except (UnicodeDecodeError, json.JSONDecodeError, ValidationError) as exc:
             raise OSVError(f"Invalid OSV response: {exc}") from exc
         retrieved_at = datetime.now(UTC)

@@ -1,6 +1,10 @@
 """Contract tests for OSV advisory retrieval."""
 
 import json
+import ssl
+from datetime import UTC, datetime, timedelta
+from email.message import Message
+from email.utils import format_datetime
 from io import BytesIO
 from types import SimpleNamespace
 from typing import Any
@@ -228,8 +232,156 @@ def test_unavailable_osv_fails_explicitly(
         raise error
 
     monkeypatch.setattr(osv, "urlopen", fail)
+    monkeypatch.setattr(osv.time, "sleep", lambda delay: None)
     with pytest.raises(osv.OSVError, match="OSV request failed"):
         osv.query_advisories(dependency, timeout_seconds=1)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        TimeoutError("timed out"),
+        URLError("unavailable"),
+        HTTPError("https://api.osv.dev/v1/query", 503, "unavailable", None, None),
+    ],
+)
+def test_transient_error_retries_and_succeeds(
+    dependency: DependencyRecord, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """Retry a transient failure and return the subsequent successful result."""
+    calls = 0
+    delays: list[float] = []
+
+    def open_response(request: Request, *, timeout: float) -> BytesIO:
+        nonlocal calls
+        calls += 1
+        if calls < 3:
+            raise error
+        return BytesIO(b"{}")
+
+    monkeypatch.setattr(osv, "urlopen", open_response)
+    monkeypatch.setattr(osv.time, "sleep", delays.append)
+    assert osv.query_advisories(dependency, timeout_seconds=1) == []
+    assert calls == 3
+    assert delays == [0.5, 1.0]
+
+
+@pytest.mark.parametrize(
+    "retry_after, expected_delays",
+    [("2", [2.0]), ("60", []), ("invalid", [])],
+)
+def test_rate_limit_respects_retry_after(
+    dependency: DependencyRecord,
+    monkeypatch: pytest.MonkeyPatch,
+    retry_after: str,
+    expected_delays: list[float],
+) -> None:
+    """Wait for a short Retry-After or fail instead of retrying too early."""
+    headers = Message()
+    headers["Retry-After"] = retry_after
+    calls = 0
+    delays: list[float] = []
+
+    def open_response(request: Request, *, timeout: float) -> BytesIO:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise HTTPError(request.full_url, 429, "rate limited", headers, None)
+        return BytesIO(b"{}")
+
+    monkeypatch.setattr(osv, "urlopen", open_response)
+    monkeypatch.setattr(osv.time, "sleep", delays.append)
+    if expected_delays:
+        assert osv.query_advisories(dependency, timeout_seconds=1) == []
+    else:
+        with pytest.raises(osv.OSVError, match="OSV request failed"):
+            osv.query_advisories(dependency, timeout_seconds=1)
+    assert delays == expected_delays
+    assert calls == 1 + len(expected_delays)
+
+
+def test_retry_after_http_date_is_respected(
+    dependency: DependencyRecord, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Do not retry earlier than a distant HTTP-date Retry-After."""
+    headers = Message()
+    headers["Retry-After"] = format_datetime(datetime.now(UTC) + timedelta(minutes=5))
+    calls = 0
+
+    def fail(request: Request, *, timeout: float) -> BytesIO:
+        nonlocal calls
+        calls += 1
+        raise HTTPError(request.full_url, 503, "unavailable", headers, None)
+
+    monkeypatch.setattr(osv, "urlopen", fail)
+    with pytest.raises(osv.OSVError, match="OSV request failed"):
+        osv.query_advisories(dependency, timeout_seconds=1)
+    assert calls == 1
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        HTTPError("https://api.osv.dev/v1/query", 400, "bad request", None, None),
+        URLError(ssl.SSLCertVerificationError("certificate verification failed")),
+    ],
+)
+def test_permanent_errors_are_not_retried(
+    dependency: DependencyRecord, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """Do not retry invalid requests or TLS failures."""
+    calls = 0
+
+    def fail(request: Request, *, timeout: float) -> BytesIO:
+        nonlocal calls
+        calls += 1
+        raise error
+
+    monkeypatch.setattr(osv, "urlopen", fail)
+    with pytest.raises(osv.OSVError, match="OSV request failed"):
+        osv.query_advisories(dependency, timeout_seconds=1)
+    assert calls == 1
+
+
+def test_invalid_response_is_not_retried(
+    dependency: DependencyRecord, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Malformed provider data is not a transient request failure."""
+    calls = 0
+
+    def open_response(request: Request, *, timeout: float) -> BytesIO:
+        nonlocal calls
+        calls += 1
+        return BytesIO(b"not-json")
+
+    monkeypatch.setattr(osv, "urlopen", open_response)
+    with pytest.raises(osv.OSVError, match="Invalid OSV response"):
+        osv.query_advisories(dependency, timeout_seconds=1)
+    assert calls == 1
+
+
+def test_retry_later_page_without_repeating_earlier_pages(
+    dependency: DependencyRecord, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Retry the failing page and preserve evidence from the first page."""
+    queries: list[dict[str, Any]] = []
+
+    def open_response(request: Request, *, timeout: float) -> BytesIO:
+        queries.append(json.loads(request.data or b""))
+        if len(queries) == 1:
+            return BytesIO(
+                json.dumps({"vulns": [vulnerability()], "next_page_token": "2"}).encode()
+            )
+        if len(queries) == 2:
+            raise TimeoutError("timed out")
+        return BytesIO(b"{}")
+
+    monkeypatch.setattr(osv, "urlopen", open_response)
+    monkeypatch.setattr(osv.time, "sleep", lambda delay: None)
+    assert [item.advisory_id for item in osv.query_advisories(dependency)] == ["GHSA-123"]
+    assert len(queries) == 3
+    assert queries[1] == queries[2]
+    assert queries[1]["page_token"] == "2"
 
 
 def test_repeated_page_token_fails(
@@ -259,8 +411,10 @@ def test_later_page_failure_does_not_return_partial_results(
         raise URLError("unavailable")
 
     monkeypatch.setattr(osv, "urlopen", open_response)
+    monkeypatch.setattr(osv.time, "sleep", lambda delay: None)
     with pytest.raises(osv.OSVError, match="OSV request failed"):
         osv.query_advisories(dependency, timeout_seconds=1)
+    assert calls == 4
 
 
 def test_mismatched_package_fails(
