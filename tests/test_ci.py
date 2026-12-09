@@ -32,6 +32,7 @@ from riskoutpost.domain.models import (
     EvidenceSourceState,
     GateDecision,
     GateStatus,
+    RiskAcceptance,
     ValidationState,
 )
 from riskoutpost.domain.policy import PolicyParameters
@@ -108,6 +109,71 @@ def evidence() -> CIEvidence:
         source_observed_at=TIMES,
         source_lookups=cache_lookups(),
     )
+
+
+@pytest.mark.parametrize(
+    ("shared", "accept_other", "expected"),
+    [
+        (False, False, GateStatus.WARN),
+        (True, False, GateStatus.BLOCK),
+        (True, True, GateStatus.WARN),
+    ],
+)
+def test_package_acceptance_traverses_transitive_graph(
+    shared: bool, accept_other: bool, expected: GateStatus
+) -> None:
+    root = DEPENDENCY.model_copy(update={"name": "root"})
+    child = DEPENDENCY.model_copy(update={"is_direct": False})
+    middle = child.model_copy(update={"name": "middle"})
+    dependencies = [root, middle, child]
+    parents = {"example": {"middle"}, "middle": {"root"}}
+    if shared:
+        dependencies.append(root.model_copy(update={"name": "other"}))
+        parents["example"].add("other")
+    data = evidence()
+    data.dependencies = dependencies
+    data.advisory_lookups = [
+        AdvisoryLookup(
+            dependency=dependency,
+            advisories=[ADVISORY.model_copy(update={"fixed_versions": ["2"]})]
+            if dependency.name == "example"
+            else [],
+        )
+        for dependency in dependencies
+    ]
+    data.source_lookups["OSV"] = [
+        cache_lookups()["OSV"][0].model_copy(
+            update={
+                "lookup": source_lookup_key(
+                    "query_osv", {"dependency": item.model_dump(mode="json")}
+                )
+            }
+        )
+        for item in dependencies
+    ]
+    acceptances = [
+        RiskAcceptance(package="root:1", reason="reviewed", expires="2099-01-01")
+    ]
+    if accept_other:
+        acceptances.append(
+            RiskAcceptance(package="other:1", reason="reviewed", expires="2099-01-01")
+        )
+    result = evaluate_ci(
+        repository="example",
+        commit_sha=COMMIT,
+        workflow=FakeWorkflow(data),
+        validators={},
+        parameters=PolicyParameters(epss_threshold=0.1),
+        policy_version="1",
+        analyzer_version="1",
+        risk_acceptances=acceptances,
+        dependency_parents=parents,
+    ).decision
+    assert result.status is expected
+    assert result.evidence_complete
+    assert {item.package: item for item in result.accepted_risks} == {
+        item.package: item for item in (acceptances if expected is GateStatus.WARN else [])
+    }
 
 
 def test_clean_inventory_passes() -> None:

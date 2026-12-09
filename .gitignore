@@ -221,3 +221,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# PowerPoint temporary lock file
+~$RiskOutpost-Agentic-AI-Cohort.pptx

@@ -42,8 +42,8 @@ def load_risk_acceptances(repository: Path, commit_sha: str | None) -> list[Risk
     if not isinstance(document, dict) or set(document) != {"risks"}:
         raise ValueError(".riskignore must contain only a risks list")
     entries = TypeAdapter(list[RiskAcceptance]).validate_python(document["risks"])
-    if len({item.finding_id for item in entries}) != len(entries):
-        raise ValueError(".riskignore contains duplicate finding IDs")
+    if len({(item.finding_id, item.package) for item in entries}) != len(entries):
+        raise ValueError(".riskignore contains duplicate acceptance selectors")
     if any(item.expires < datetime.now(UTC).date() for item in entries):
         raise ValueError(".riskignore contains an expired acceptance")
     return entries

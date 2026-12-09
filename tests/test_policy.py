@@ -36,6 +36,76 @@ RUN = RunMetadata(
 PARAMETERS = PolicyParameters(epss_threshold=0.1)
 
 
+@pytest.mark.parametrize(
+    ("direct", "accepted_packages", "expected"),
+    [
+        (True, ["example:1.0"], GateStatus.WARN),
+        (True, ["example:2.0"], GateStatus.BLOCK),
+        (False, ["root:1.0"], GateStatus.WARN),
+        (False, ["example:1.0"], GateStatus.BLOCK),
+        (False, ["root:1.0", "other:1.0"], GateStatus.WARN),
+    ],
+)
+def test_package_acceptance_requires_all_direct_roots(
+    direct: bool, accepted_packages: list[str], expected: GateStatus
+) -> None:
+    affected = finding(direct=direct, fixed=["2.0"])
+    roots = [affected.dependency] if direct else [
+        DependencyRecord(name="root", ecosystem="PyPI", version="1.0", is_direct=True)
+    ]
+    if "other:1.0" in accepted_packages:
+        roots.append(
+            DependencyRecord(name="other", ecosystem="PyPI", version="1.0", is_direct=True)
+        )
+    acceptances = [
+        RiskAcceptance(package=package, reason="reviewed", expires=(NOW + timedelta(days=1)).date())
+        for package in accepted_packages
+    ]
+    result = evaluate_gate(
+        RUN,
+        [PolicyFinding(finding=affected)],
+        PARAMETERS,
+        evidence_complete=True,
+        risk_acceptances=acceptances,
+        dependency_roots={"example": roots},
+    )
+    assert result.status is expected
+    assert result.accepted_risks == (acceptances if expected is GateStatus.WARN else [])
+
+
+def test_package_acceptance_does_not_cover_unaccepted_shared_root() -> None:
+    roots = [
+        DependencyRecord(name=name, ecosystem="PyPI", version="1.0", is_direct=True)
+        for name in ("root", "other")
+    ]
+    acceptance = RiskAcceptance(
+        package="root:1.0", reason="reviewed", expires=(NOW + timedelta(days=1)).date()
+    )
+    result = evaluate_gate(
+        RUN,
+        [PolicyFinding(finding=finding(direct=False, fixed=["2.0"]))],
+        PARAMETERS,
+        evidence_complete=True,
+        risk_acceptances=[acceptance],
+        dependency_roots={"example": roots},
+    )
+    assert result.status is GateStatus.BLOCK
+    assert result.accepted_risks == []
+
+
+def test_package_acceptance_preserves_strict_incomplete_evidence() -> None:
+    result = evaluate_gate(
+        RUN,
+        [PolicyFinding(finding=finding(direct=True, fixed=["2.0"]))],
+        PolicyParameters(epss_threshold=0.1, strict_unknown_evidence=True),
+        evidence_complete=False,
+        risk_acceptances=[
+            RiskAcceptance(package="example:1.0", reason="reviewed", expires="2099-01-01")
+        ],
+    )
+    assert result.status is GateStatus.BLOCK
+
+
 def finding(
     *, direct: bool, fixed: list[str], ranges: list[AdvisoryRange] | None = None
 ) -> Finding:

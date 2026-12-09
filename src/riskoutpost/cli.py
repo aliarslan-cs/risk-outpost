@@ -449,6 +449,7 @@ def check_command(args: argparse.Namespace, output: TextIO | None = None) -> int
             cache=cache,
             proposed=candidates,
             risk_acceptances=acceptances,
+            dependency_parents=parents,
         )
         paths: dict[str, list[list[DependencyRecord]]] = {
             canonicalize_name(item.finding.dependency.name): _dependency_paths(
@@ -487,6 +488,7 @@ def check_command(args: argparse.Namespace, output: TextIO | None = None) -> int
         analyzer_version=ANALYZER_VERSION,
         proposed=candidates,
         risk_acceptances=acceptances,
+        dependency_parents=parents,
     )
     for warning in inventory_warnings:
         _progress(f"Inventory warning: {warning}")

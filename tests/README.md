@@ -347,7 +347,23 @@ not uploaded. The OSV cache is process-local and does not persist across runs.
 
 ### Accepting an individual risk
 
-An optional `.riskignore` in the project root records explicitly accepted findings:
+An optional `.riskignore` in the project root records explicitly accepted risks.
+Accept a direct PyPI dependency by package and exact resolved version:
+
+```yaml
+risks:
+  - package: "example:1.0"
+    reason: "Temporary acceptance reviewed by the security team"
+    expires: 2027-01-31
+```
+
+This accepts all findings in that direct dependency and the indirect dependencies
+it brings in. A shared affected dependency is accepted only when every direct
+dependency bringing it in is accepted. Package names are normalized; acceptances
+stop applying when the resolved version changes. Without dependency graph
+information, indirect findings are not accepted by package.
+
+For a narrower acceptance, specify one finding instead:
 
 ```yaml
 risks:
@@ -356,7 +372,8 @@ risks:
     expires: 2027-01-31
 ```
 
-Copy the exact `finding_id` from the JSON report. Each entry requires a nonempty
+Copy the exact `finding_id` from the JSON report. Specify exactly one of `package`
+or `finding_id`. Each entry requires a nonempty
 reason and an ISO date. The date remains valid through that UTC calendar day;
 expired, malformed, missing, or duplicate entries fail the check. The matching
 finding stays in the report, along with `accepted_risks`, its reason and expiry.

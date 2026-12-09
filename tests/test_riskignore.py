@@ -62,3 +62,45 @@ def test_commit_mode_uses_committed_riskignore(tmp_path: Path) -> None:
     assert load_risk_acceptances(tmp_path, commit)[0].reason == "approved"
     with pytest.raises(ValueError):
         load_risk_acceptances(tmp_path, None)
+
+
+def test_package_acceptance_normalizes_name_and_version(tmp_path: Path) -> None:
+    (tmp_path / ".riskignore").write_text(
+        "risks:\n- package: Example_Package:1.0.0\n"
+        "  reason: approved\n  expires: 2099-01-01\n",
+        encoding="utf-8",
+    )
+    result = load_risk_acceptances(tmp_path, None)
+    assert result[0].package == "example-package:1.0.0"
+    assert result[0].finding_id is None
+
+
+@pytest.mark.parametrize(
+    "selectors",
+    [
+        "package: example",
+        "package: example:not-a-version",
+        "package: example:*",
+        "package: example:1\n  finding_id: one",
+        "package: example:1\n  extra: invalid",
+    ],
+)
+def test_invalid_package_acceptance_is_rejected(tmp_path: Path, selectors: str) -> None:
+    (tmp_path / ".riskignore").write_text(
+        f"risks:\n- {selectors}\n  reason: approved\n  expires: 2099-01-01\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError):
+        load_risk_acceptances(tmp_path, None)
+
+
+def test_duplicate_normalized_package_acceptances_are_rejected(tmp_path: Path) -> None:
+    (tmp_path / ".riskignore").write_text(
+        "risks:\n- package: Example_Package:1.0\n"
+        "  reason: approved\n  expires: 2099-01-01\n"
+        "- package: example-package:1.0\n"
+        "  reason: approved\n  expires: 2099-01-01\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="duplicate"):
+        load_risk_acceptances(tmp_path, None)

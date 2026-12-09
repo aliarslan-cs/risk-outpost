@@ -4,6 +4,8 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from uuid import uuid4
 
+from packaging.utils import canonicalize_name
+
 from riskoutpost.domain.ci import (
     CIDecision,
     CIEvidence,
@@ -49,6 +51,7 @@ def evaluate_ci(
     analyzer_version: str,
     proposed: Sequence[ProposedCandidate] = (),
     risk_acceptances: Sequence[RiskAcceptance] = (),
+    dependency_parents: Mapping[str, set[str]] | None = None,
 ) -> CIDecision:
     """Evaluate a workflow recommendation against deterministic safety guardrails."""
     started_at = datetime.now(UTC)
@@ -282,12 +285,37 @@ def evaluate_ci(
         )
         for name in sorted(required_sources)
     ]
+    roots: dict[str, list[DependencyRecord]] = {}
+    if any(item.package for item in risk_acceptances):
+        inventory: dict[str, DependencyRecord] = {
+            canonicalize_name(item.name): item for item in dependencies
+        }
+        if len(inventory) != len(dependencies):
+            raise CIEvaluationError("Package risk acceptance requires unambiguous package names")
+        for name in inventory:
+            pending: list[str] = [name]
+            visited: set[str] = set()
+            roots[name] = []
+            while pending:
+                current = pending.pop()
+                if current in visited:
+                    continue
+                visited.add(current)
+                if current not in inventory:
+                    raise CIEvaluationError(
+                        f"Dependency graph references a missing package: {current}"
+                    )
+                dependency = inventory[current]
+                if dependency.is_direct:
+                    roots[name].append(dependency)
+                pending.extend(sorted((dependency_parents or {}).get(current, set()), reverse=True))
     guardrail = evaluate_gate(
         run,
         policy_findings,
         parameters,
         evidence_complete=not errors,
         risk_acceptances=risk_acceptances,
+        dependency_roots=roots,
     )
     if recommendation is None:
         return CIDecision(decision=guardrail)

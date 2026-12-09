@@ -1,9 +1,10 @@
 """Deterministic gate policy over validated, independently gathered evidence."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
 
+from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 from pydantic import Field
 
@@ -11,6 +12,7 @@ from riskoutpost.analysis.python_version_validation import _range_state, advisor
 from riskoutpost.domain.models import (
     AdvisoryRange,
     DecisionReason,
+    DependencyRecord,
     DomainModel,
     EvidenceSourceState,
     Finding,
@@ -59,13 +61,15 @@ def evaluate_gate(
     *,
     evidence_complete: bool,
     risk_acceptances: Sequence[RiskAcceptance] = (),
+    dependency_roots: Mapping[str, Sequence[DependencyRecord]] | None = None,
 ) -> GateDecision:
     """Evaluate validated facts; callers must track required evidence independently."""
     status = GateStatus.PASS
     reasons: list[DecisionReason] = []
-    acceptances = {item.finding_id: item for item in risk_acceptances}
-    if len(acceptances) != len(risk_acceptances):
-        raise ValueError("Duplicate risk acceptance for a finding")
+    if len({(item.finding_id, item.package) for item in risk_acceptances}) != len(risk_acceptances):
+        raise ValueError("Duplicate risk acceptance selector")
+    acceptances = {item.finding_id: item for item in risk_acceptances if item.finding_id}
+    packages = {item.package: item for item in risk_acceptances if item.package}
     if any(item.expires < datetime.now(UTC).date() for item in risk_acceptances):
         raise ValueError("Expired risk acceptance")
     accepted: list[RiskAcceptance] = []
@@ -107,10 +111,29 @@ def evaluate_gate(
 
     for item in findings:
         finding = item.finding
-        active_acceptance = acceptances.get(finding.finding_id)
+        matching: list[RiskAcceptance] = []
+        exact = acceptances.get(finding.finding_id)
+        if exact is not None:
+            matching = [exact]
+        elif packages:
+            roots = (
+                dependency_roots.get(canonicalize_name(finding.dependency.name), [])
+                if dependency_roots is not None
+                else ([finding.dependency] if finding.dependency.is_direct else [])
+            )
+            for root in roots:
+                key = f"{canonicalize_name(root.name)}:{Version(root.version)}"
+                acceptance = packages.get(key) if root.ecosystem == "PyPI" else None
+                if acceptance is None:
+                    matching = []
+                    break
+                matching.append(acceptance)
+        active_acceptance = bool(matching)
         label = finding.finding_id
-        if active_acceptance and active_acceptance not in accepted:
-            accepted.append(active_acceptance)
+        for acceptance in matching:
+            if acceptance not in accepted:
+                accepted.append(acceptance)
+        if active_acceptance:
             reasons.append(
                 DecisionReason(
                     code="RISK_ACCEPTANCE_RECORDED",

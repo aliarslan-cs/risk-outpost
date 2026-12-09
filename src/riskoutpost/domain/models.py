@@ -6,6 +6,8 @@ from enum import StrEnum
 from typing import Literal, Self
 from uuid import UUID
 
+from packaging.utils import canonicalize_name
+from packaging.version import Version
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
@@ -277,11 +279,28 @@ class DecisionReason(DomainModel):
 
 
 class RiskAcceptance(DomainModel):
-    """Record a narrowly scoped, time-limited acceptance of one finding."""
+    """Record a time-limited acceptance of a finding or direct package version."""
 
-    finding_id: str = Field(min_length=1, max_length=1024)
+    finding_id: str | None = Field(default=None, min_length=1, max_length=1024)
+    package: str | None = Field(default=None, min_length=1, max_length=1024)
     reason: str = Field(min_length=1, max_length=2000)
     expires: date
+
+    @field_validator("package")
+    @classmethod
+    def normalize_package(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        name, separator, version = value.partition(":")
+        if not separator or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?", name):
+            raise ValueError("package must be a PyPI package:version")
+        return f"{canonicalize_name(name)}:{Version(version)}"
+
+    @model_validator(mode="after")
+    def require_one_selector(self) -> Self:
+        if (self.finding_id is None) == (self.package is None):
+            raise ValueError("Specify exactly one of finding_id or package")
+        return self
 
     @field_validator("expires", mode="before")
     @classmethod

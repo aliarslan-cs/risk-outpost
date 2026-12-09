@@ -74,6 +74,7 @@ def run_triage(
     cache: IntelligenceCache,
     proposed: Sequence[ProposedCandidate] = (),
     risk_acceptances: Sequence[RiskAcceptance] = (),
+    dependency_parents: Mapping[str, set[str]] | None = None,
 ) -> TriageResult:
     """Evaluate the crew's evidence, then rank findings by verified KEV and EPSS."""
     decision = evaluate_ci(
@@ -86,6 +87,7 @@ def run_triage(
         analyzer_version=analyzer_version,
         proposed=proposed,
         risk_acceptances=risk_acceptances,
+        dependency_parents=dependency_parents,
     )
     intelligence: dict[str, CVEIntelligence] = {}
     ranked: list[TriageFinding] = []

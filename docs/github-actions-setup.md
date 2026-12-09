@@ -103,6 +103,9 @@ jobs:
 - `.riskignore` entries make matching findings warn instead of block. Protect
   changes with independent review; see
   [risk acceptance](../tests/README.md#accepting-an-individual-risk).
+  Put the file in the selected project directory (for example `backend/.riskignore`).
+  A `package: "name:version"` entry accepts that direct PyPI dependency and its
+  indirect findings; shared findings require all direct roots to be accepted.
 
 ## Configuration
 
