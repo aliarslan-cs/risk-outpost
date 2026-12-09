@@ -13,6 +13,19 @@ and [the architecture](docs/architecture.md) for intended behavior and scope.
 Setup, running the CLI, and testing are documented in
 [tests/README.md](tests/README.md).
 
+## Triage console
+
+After installing the project, start the local review UI:
+
+```powershell
+python -m streamlit run src\riskoutpost\triage_console.py --server.address 127.0.0.1
+```
+
+Select a local folder to scan and review the findings and proposals.
+See the [console guide](tests/README.md#triage-console) for approval, safety
+limits, and supported files. This demo has no authentication; do not expose it
+to other users or networks.
+
 ## Configuration
 
 Settings are validated from `RISKOUTPOST_`-prefixed environment variables and a

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; background: transparent; }
+  #terminal {
+    box-sizing: border-box;
+    height: 240px;
+    overflow: auto;
+    padding: 14px;
+    border: 1px solid #315458;
+    border-radius: 6px;
+    background: #0b1417;
+    color: #b6e9df;
+    font: 12px/1.5 Consolas, monospace;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    scrollbar-color: #3c7772 #142124;
+  }
+</style>
+</head>
+<body>
+<div id="terminal" role="log" aria-label="Live scan log" tabindex="0"></div>
+<script>
+  const terminal = document.getElementById("terminal");
+  let following = true;
+  let previous = "";
+  const bottom = () => terminal.scrollHeight - terminal.scrollTop - terminal.clientHeight <= 4;
+  const follow = () => { following = true; terminal.scrollTop = terminal.scrollHeight; };
+  terminal.addEventListener("pointerdown", () => { following = false; });
+  terminal.addEventListener("wheel", event => { if (event.deltaY < 0) following = false; });
+  terminal.addEventListener("scroll", () => { following = bottom(); });
+  const outsideClick = () => follow();
+  window.parent.document.addEventListener("pointerdown", outsideClick);
+  window.addEventListener("unload", () => {
+    window.parent.document.removeEventListener("pointerdown", outsideClick);
+  });
+  window.addEventListener("message", event => {
+    if (event.data.type !== "streamlit:render") return;
+    const text = event.data.args.log || "";
+    if (text.startsWith(previous)) {
+      terminal.append(document.createTextNode(text.slice(previous.length)));
+    } else {
+      terminal.textContent = text;
+    }
+    previous = text;
+    if (following) terminal.scrollTop = terminal.scrollHeight;
+  });
+  window.parent.postMessage({isStreamlitMessage: true, type: "streamlit:componentReady", apiVersion: 1}, "*");
+  window.parent.postMessage({isStreamlitMessage: true, type: "streamlit:setFrameHeight", height: 240}, "*");
+</script>
+</body>
+</html>

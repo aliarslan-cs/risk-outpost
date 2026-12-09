@@ -12,18 +12,22 @@ Add the RiskOutpost check to your GitHub Actions workflow:
   env:
     RISKOUTPOST_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
   with:
-    directory: .
+    directory: path/to/python-project
     ecosystem: PyPI
     json-output: 'true'
 ```
 
+Check out the repository before this step. Set `directory` to the Python
+project's path relative to the workspace, or `.` to scan the repository root.
+Use `no-ai: 'true'` instead of the Gemini secret for a deterministic check.
+
 ## Inputs
 
-- **directory** (optional): Project directory, absolute or relative to the workflow workspace. Default: `.`
-- **repository** (optional): Deprecated alias for `directory`; takes precedence when specified.
+- **directory** (required): Project directory, absolute or relative to the workflow workspace. Use `.` explicitly for the workspace root.
+- **repository** (optional): Deprecated alias for `directory`; takes precedence when specified and also satisfies the path requirement.
 - **commit** (optional): Full commit SHA (40 or 64 lowercase hex characters). When supplied, `directory` must be the Git checkout root; committed files are analyzed instead of current files.
 - **ecosystem** (optional): Package ecosystem to check. Default: `PyPI`
-- **manifest** (optional): Specific manifest file to analyze (auto-detect if omitted)
+- **manifest** (optional): Manifest path relative to the project directory (auto-detect if omitted)
 - **policy-file** (optional): JSON or YAML policy file, relative to the workflow workspace
 - **python-version** (optional): Target CPython version for resolution, `MAJOR.MINOR[.PATCH]`; defaults to the scanner version. The runner's platform is still used.
 - **proposed-versions** (optional): Proposed version upgrades in format `ecosystem:name:advisory_id:target_version` (comma-separated for multiple)
@@ -79,7 +83,7 @@ jobs:
         env:
           RISKOUTPOST_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         with:
-          directory: .
+          directory: path/to/python-project
           json-output: 'true'
 ```
 

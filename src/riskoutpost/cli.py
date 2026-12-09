@@ -446,6 +446,8 @@ def check_command(args: argparse.Namespace, output: TextIO | None = None) -> int
             )
             for item in triage.ranked_findings
         }
+        for item in triage.ranked_findings:
+            item.dependency_paths = paths[canonicalize_name(item.finding.dependency.name)]
         triage.remediation = generate_remediation(
             repository=repository,
             commit=args.commit,

@@ -1,12 +1,16 @@
 """Run bounded CrewAI investigations while independently tracking tool evidence."""
 
 import json
+import os
 import re
+import ssl
+import sys
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, Protocol, runtime_checkable
 
+import truststore
 from crewai import Agent, Crew, Task
 from crewai.crews.crew_output import CrewOutput
 from crewai.llms.base_llm import BaseLLM
@@ -87,6 +91,7 @@ class _GeminiLLM(GeminiCompletion):
     """Prevent CrewAI's default model serialization from exposing the API key."""
 
     api_key: str | None = Field(default=None, exclude=True, repr=False)
+    client_params: dict[str, Any] = Field(default_factory=dict, exclude=True)
 
 
 def create_gemini_llm(settings: Settings) -> BaseLLM:
@@ -96,11 +101,16 @@ def create_gemini_llm(settings: Settings) -> BaseLLM:
         raise WorkflowError("A Gemini API key is required")
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", settings.gemini_model):
         raise WorkflowError("Invalid Gemini model name")
+    http_options: dict[str, Any] = {"timeout": 30000}
+    if sys.platform == "win32" and not os.environ.get("SSL_CERT_FILE"):
+        context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        http_options["client_args"] = {"verify": context}
+        http_options["async_client_args"] = {"verify": context}
     return _GeminiLLM(
         model=settings.gemini_model,
         api_key=key.get_secret_value(),
         use_vertexai=False,
-        client_params={"http_options": {"timeout": 30000}},
+        client_params={"http_options": http_options},
         temperature=0,
         max_tokens=2048,
     )

@@ -212,7 +212,9 @@ retained per CVE. Unknown intelligence is not proof of safety. Triage exit codes
 follow the deterministic CI decision; partial optional intelligence does not
 change that decision. Candidate versions are validated but not applied.
 
-Triage schema `2.0` includes a `remediation` assessment for each finding.
+Triage schema `2.1` includes dependency paths for each finding and a
+`remediation` assessment for each finding. Version `2.0` reports can still be
+read, but may lack paths for findings without proposals.
 Proposals identify the direct dependency, its declaring file, dependency path,
 validated target and registry/advisory evidence. For indirect findings, the
 latest direct release is re-resolved and must remove the affected package or
@@ -223,6 +225,55 @@ When the declaring file is missing or ambiguous, checks fail, or evidence is
 insufficient, `human_help` explains why a person must review. No files are
 modified; lockfiles may need regeneration. Keep the worktree unchanged while
 scanning without `--commit`.
+
+### Triage console
+
+Start the console in the installed environment, bound to localhost:
+
+```powershell
+python -m streamlit run src\riskoutpost\triage_console.py --server.address 127.0.0.1
+```
+
+Choose a folder in the native picker to start scanning, or enter its local
+path and select Start scan. The terminal is collapsed by default and streams
+the latest output while the scan runs. Scrolling up or interacting with the
+terminal pauses automatic scrolling; scrolling back to the bottom or clicking
+outside it resumes following. Logs are limited to the most recent 256 KiB.
+Use Stop on the terminal card to cancel the active scan and retain its logs.
+
+Scanning uses the configured Gemini model and intelligence providers and
+sends dependency metadata to them. Repository source-file access is not
+enabled. The console displays a color-coded gate, folded scrollable reasons,
+and ranked findings grouped by traced direct dependency. Findings without a
+known direct path remain in a separate manual-review group.
+Each direct group shows its highest proposed upgrade and how many findings
+have a proposal for that exact version; this does not prove complete coverage.
+When no validated proposal exists, expanding a PyPI group looks up its latest
+stable release and displays it as unverified, without an apply option. This
+lookup sends the package name to PyPI; successful results are cached for an
+hour. Lookup failures are shown in the group. The UI also displays evidence
+source status and recorded cache freshness.
+On Windows, Gemini uses the system trust store unless `SSL_CERT_FILE` specifies
+an explicit CA bundle; certificate and hostname verification remain enabled.
+Reports do not currently contain application reachability, installation diffs,
+or application test logs; the UI labels those as unavailable.
+
+For a proposal, preview the exact local manifest diff and explicitly approve it.
+CrewAI invokes a one-shot local tool that applies only that preview; the model
+receives generic instructions and status, not file contents, paths or proposal
+details. Applying requires the configured Gemini model and API key. The tool
+supports simple requirements files and PEP 621 or simple Poetry declarations
+in `pyproject.toml`; ambiguous declarations, symlinks, and project manifests
+with lockfiles are rejected. It rejects a manifest changed since preview and
+does not update lockfiles or run installation or regression tests.
+
+The console does not revalidate proposals or establish that a local manifest
+is unchanged since the scan. Review the diff before approval. The UI has no
+authentication and can modify local files as its
+process user; run it only on a trusted machine, bound to `127.0.0.1`, and do
+not expose it through a proxy or shared environment.
+The decorative wordmark uses Orbitron under the SIL Open Font License;
+the font and license are bundled with the application.
 
 ### Exit codes
 

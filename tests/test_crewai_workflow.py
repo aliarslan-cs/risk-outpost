@@ -278,6 +278,40 @@ def test_gemini_configuration_constructs_model_without_calling_provider() -> Non
         create_gemini_llm(Settings(_env_file=None, gemini_api_key=""))
 
 
+def test_gemini_uses_windows_system_trust_without_disabling_tls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ssl
+    import sys
+
+    if sys.platform != "win32":
+        pytest.skip("Windows trust store configuration")
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    settings = Settings(
+        _env_file=None, gemini_api_key="dummy-fixture-key", gemini_model="gemini-test"
+    )
+    llm = create_gemini_llm(settings)
+    options = llm.client_params["http_options"]
+    context = options["client_args"]["verify"]
+    assert context.verify_mode == ssl.CERT_REQUIRED
+    assert context.check_hostname
+    assert options["async_client_args"]["verify"] is context
+    assert llm._client._api_client._http_options.client_args["verify"] is context
+    agent = Agent(role="fixture", goal="fixture", backstory="fixture", llm=llm)
+    assert "dummy-fixture-key" not in agent.model_dump_json()
+
+
+def test_gemini_respects_explicit_ca_bundle(monkeypatch: pytest.MonkeyPatch) -> None:
+    import certifi
+
+    monkeypatch.setenv("SSL_CERT_FILE", certifi.where())
+    settings = Settings(
+        _env_file=None, gemini_api_key="dummy-fixture-key", gemini_model="gemini-test"
+    )
+    llm = create_gemini_llm(settings)
+    assert "client_args" not in llm.client_params["http_options"]
+
+
 def test_gemini_uses_configured_endpoint_with_mock_transport() -> None:
     """Send only a synthetic prompt to the native Gemini API mock."""
     settings = Settings(

@@ -7,6 +7,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any, Literal
 
+from crewai.events.event_bus import crewai_event_bus
 from crewai.llms.base_llm import BaseLLM
 from crewai.tools import BaseTool
 from pydantic import PrivateAttr
@@ -14,7 +15,7 @@ from pydantic import PrivateAttr
 from riskoutpost.analysis.git_access import _git, _GitError
 from riskoutpost.crewai_ci import CrewAICIEvidenceWorkflow
 from riskoutpost.crewai_tools import MCPToolError
-from riskoutpost.crewai_workflow import investigate
+from riskoutpost.crewai_workflow import WorkflowError, investigate
 from riskoutpost.domain.ci import CIEvidence
 from riskoutpost.domain.models import AdvisoryEvidence, CacheMetadata, DependencyRecord
 from riskoutpost.intelligence import epss, kev, nvd, osv
@@ -257,4 +258,7 @@ class LocalCrewAICIEvidenceWorkflow:
                 dependencies=self._dependencies,
                 verbose=True,
             )
+            # CrewAI's event handlers can print after kickoff returns.
+            if not crewai_event_bus.flush():
+                raise WorkflowError("CrewAI event handlers did not finish before the timeout")
         return CrewAICIEvidenceWorkflow._convert(commit_sha, result, mode=self._mode)

@@ -3,6 +3,8 @@
 import io
 import json
 import subprocess
+import sys
+import textwrap
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -14,9 +16,9 @@ from pydantic import PrivateAttr
 from riskoutpost import cli
 from riskoutpost.analysis.inventory import inventory_dependencies
 from riskoutpost.analysis.requirements_resolution import RequirementsResult
-from riskoutpost.crewai_local import LocalAgentTools
+from riskoutpost.crewai_local import LocalAgentTools, LocalCrewAICIEvidenceWorkflow
 from riskoutpost.crewai_tools import MCPToolError
-from riskoutpost.crewai_workflow import _BatchOSVTool, _Ledger, _RecordedTool
+from riskoutpost.crewai_workflow import WorkflowError, _BatchOSVTool, _Ledger, _RecordedTool
 from riskoutpost.domain.models import (
     AdvisoryEvidence,
     AdvisoryRange,
@@ -34,6 +36,7 @@ from riskoutpost.intelligence.epss import EPSSError, EPSSResult
 from riskoutpost.intelligence.kev import KEVError, KEVResult
 from riskoutpost.intelligence.osv import OSVError
 from riskoutpost.settings import Settings
+from riskoutpost.triage import TriageResult
 
 
 class ScriptedLLM(BaseLLM):
@@ -171,6 +174,91 @@ def test_crew_output_does_not_corrupt_json_stdout(
     assert json.loads(captured.out)["decision"]["status"] == "PASS"
     assert "Dependency and advisory investigator" in captured.err
     assert "inventory_dependencies" in captured.err
+
+
+@pytest.mark.parametrize("command", ["triage", "check"])
+def test_native_crew_output_does_not_corrupt_json_stdout(tmp_path: Path, command: str) -> None:
+    """Keep the entire subprocess output parseable after background events finish."""
+    (tmp_path / "requirements.txt").write_text("", encoding="utf-8")
+    script = textwrap.dedent(
+        """
+        import os
+        import sys
+
+        os.environ["CREWAI_DISABLE_VERSION_CHECK"] = "true"
+        os.environ["CREWAI_TRACING_ENABLED"] = "false"
+
+        import httpx
+        from google import genai
+        from riskoutpost import cli
+        from riskoutpost.analysis.requirements_resolution import RequirementsResult
+        from riskoutpost.crewai_workflow import create_gemini_llm
+        from riskoutpost.settings import Settings
+
+        model = create_gemini_llm(Settings(
+            _env_file=None, gemini_api_key="dummy-fixture-key", gemini_model="gemini-test"
+        ))
+        responses = [
+            {
+                "functionCall": {"name": "inventory_dependencies", "args": {}},
+                "thoughtSignature": "c2lnLTE=",
+            },
+            {"text": "No dependencies."},
+            {"text": '{"status":"PASS","rationale":"Nothing to check","candidates":[]}'},
+        ]
+
+        def respond(request):
+            if request.url.path.endswith(":countTokens"):
+                return httpx.Response(200, json={"totalTokens": 100})
+            return httpx.Response(200, json={"candidates": [{
+                "content": {"role": "model", "parts": [responses.pop(0)]},
+                "finishReason": "STOP",
+            }]})
+
+        model._client = genai.Client(
+            api_key="dummy-fixture-key",
+            http_options={"client_args": {"transport": httpx.MockTransport(respond)}},
+        )
+        cli.create_gemini_llm = lambda settings: model
+        cli.resolve_requirements = lambda *args, **kwargs: RequirementsResult([], False)
+        arguments = [sys.argv[2], sys.argv[1]]
+        if sys.argv[2] == "check":
+            arguments.append("--json")
+        sys.exit(cli.main(arguments))
+        """
+    )
+    process = subprocess.run(
+        [sys.executable, "-u", "-c", script, str(tmp_path), command],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        check=False,
+    )
+    assert process.returncode == 0, process.stderr
+    if command == "triage":
+        report = TriageResult.model_validate_json(process.stdout)
+        assert report.decision.decision.status.value == "WARN"
+    else:
+        assert json.loads(process.stdout)["decision"]["status"] == "WARN"
+    assert "Dependency and advisory investigator" in process.stderr
+
+
+def test_crew_event_timeout_fails_instead_of_emitting_a_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Report a stalled event handler rather than emitting potentially corrupted JSON."""
+    import riskoutpost.crewai_local as local
+
+    gateway = LocalAgentTools(tmp_path, None, [], OfflineCache(), allow_repository_content=False)
+    workflow = LocalCrewAICIEvidenceWorkflow(
+        tmp_path, None, "requirements.txt", [], gateway, ScriptedLLM(model="fixture")
+    )
+    monkeypatch.setattr(local, "investigate", lambda **kwargs: None)
+    monkeypatch.setattr(local.crewai_event_bus, "flush", lambda: False)
+    with pytest.raises(WorkflowError, match="event handlers did not finish"):
+        workflow.collect(str(tmp_path), None)
 
 
 @pytest.mark.parametrize(
@@ -452,7 +540,11 @@ def test_manual_triage_ranks_exploitation_and_reports_partial_sources(
     else:
         assert gamma["proposals"][0]["affected_manifests"] == ["requirements.txt"]
         assert gamma["proposals"][0]["target_version"] == "2"
-    assert report["schema_version"] == "2.0"
+    assert report["schema_version"] == "2.1"
+    assert all(
+        item["dependency_paths"][0][0]["name"] == item["finding"]["dependency"]["name"]
+        for item in report["ranked_findings"]
+    )
     if fail_intelligence:
         errors = report["ranked_findings"][1]["intelligence"][0]["errors"]
         assert errors == {"KEV": "fixture KEV failure", "EPSS": "fixture EPSS failure"}

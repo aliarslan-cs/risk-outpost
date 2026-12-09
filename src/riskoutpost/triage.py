@@ -7,7 +7,7 @@ from pydantic import Field
 
 from riskoutpost.ci import evaluate_ci
 from riskoutpost.domain.ci import CIDecision, CIEvidenceWorkflow, ProposedCandidate, advisory_cves
-from riskoutpost.domain.models import DomainModel, Finding, RiskAcceptance
+from riskoutpost.domain.models import DependencyRecord, DomainModel, Finding, RiskAcceptance
 from riskoutpost.domain.policy import PolicyParameters
 from riskoutpost.domain.ports import CandidateVersionValidator
 from riskoutpost.intelligence.cache import IntelligenceCache
@@ -30,12 +30,13 @@ class TriageFinding(DomainModel):
 
     finding: Finding
     intelligence: list[CVEIntelligence] = Field(default_factory=list)
+    dependency_paths: list[list[DependencyRecord]] = Field(default_factory=list)
 
 
 class TriageResult(DomainModel):
     """Export a CI decision and ordered triage findings with evidence."""
 
-    schema_version: Literal["2.0"] = "2.0"
+    schema_version: Literal["2.0", "2.1"] = "2.1"
     manifest: str
     decision: CIDecision
     intelligence_complete: bool

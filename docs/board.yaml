@@ -270,21 +270,32 @@ tasks:
 
   - id: ARCH-04-07
     state: Refinement
-    title: "[Remediation and testing] Verify candidate changes and regression tests"
-    description: Apply only a validated proposal in the isolated runner, execute configured repository tests, and capture the resulting diff, test status, and bounded logs. Reject failed or incomplete runs and test successful changes, test failures, timeouts, and cleanup.
-    llm-comments: []
+    title: "[Remediation and testing] Verify dependency compatibility"
+    description: Apply only a validated proposal in the isolated runner, install the resulting dependency combination and check declared dependency compatibility, and capture the resulting diff, installation status, and bounded logs. Reject failed or incomplete runs and test successful changes, installation failures, timeouts, and cleanup. Application regression tests are outside this task.
+    llm-comments:
+      - "Blocked: this task depends on a validated, manifest-bound remediation proposal (ARCH-04-06); ARCH-06-01 is now in review. The existing CI candidate model does not contain manifest changes, and CI integration explicitly prohibits executing repository tests or modifying the checkout. Inspected candidate contracts and integration tests; no implementation validation was possible. Please resolve ARCH-04-06 before retrying."
+      - "ARCH-04-06 and ARCH-06-01 are implemented and in review. User requested implementation of this task."
+      - "Blocked after inspecting the prerequisites: the approved python:3.12-slim image contains neither a project snapshot nor its candidate dependencies, and proposals are not bound to the image or installed environment. The existing runner discards output. Running a test in that image would not establish that it tested the proposed change; copying an arbitrary project could expose secrets to its test code. No implementation or validation was attempted. Please identify a reviewed, secret-free project snapshot and configured test command, and authorize how dependencies may be provisioned for isolated verification."
+      - "User clarified that verification should install the updated requirements/dependencies and check their compatibility, rather than execute application regression tests."
+      - "A synthetic fixture could be copied into an offline, read-only Podman container before startup and was cleaned up. The full verification workflow is not implemented or validated: it still needs trustworthy proposal-to-manifest binding, dependency provisioning, bounded installation logs and failure handling. No further product decision was identified; user can request another attempt."
+      - "User confirmed that application behavior is checked by PR pipelines and is outside this project's compatibility check."
+      - "The user clarified the required scope; implementation and focused validation are still outstanding."
+      - "User requested another attempt."
+      - "Implemented opt-in bounded runner output with explicit truncation and cleanup on timeout; 23 focused tests, including synthetic live Podman runs, mypy, Ruff lint and formatting passed. The installation workflow remains incomplete: proposal-to-manifest binding, dependency provisioning, isolated installation and resulting diff are not implemented. No further user input was identified; another implementation attempt is required. Changes remain uncommitted."
+      - "User requested continuation of the installation workflow."
+      - "User canceled this task for now due to time constraints. Deferred to Refinement; the uncommitted implementation was removed at the user's request."
 
   - id: ARCH-03-11
-    state: Refinement
+    state: Todo
     title: "[Human review and PRs] Build the Streamlit triage console"
-    description: Display ranked findings, advisory and exploitation evidence, reachability call sites and scope, proposed versions, diffs, and test logs from stored run results. Clearly label unknown or stale evidence and test the view against representative result fixtures.
+    description: Display ranked findings, advisory and exploitation evidence, and scope, proposed versions, diffs, and test logs from stored run results. Clearly label unknown or stale evidence. Show a suggested remediation or next action based on the available evidence. User can approve and then crew-ai should create the corresponding changes in place.
     llm-comments: []
 
   - id: ARCH-06-02
     state: Refinement
     title: "[Human review and PRs] Add authenticated human approvals and overrides"
     description: Require an authenticated authorized engineer to approve PR creation or record a policy override with a reason. Bind each action to the repository, base commit, and exact proposal; reject stale or replayed approvals and cover authorization and audit behavior with tests.
-    llm-comments: []
+    llm-comments: ["Do not implement authentication for this demo project"]
 
   - id: ARCH-06-03
     state: Refinement

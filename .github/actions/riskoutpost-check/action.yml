@@ -6,11 +6,10 @@ branding:
 
 inputs:
   directory:
-    description: 'Project directory, absolute or relative to the workflow workspace'
-    required: false
-    default: '.'
+    description: 'Project directory, absolute or relative to the workflow workspace; use . for the root'
+    required: true
   repository:
-    description: 'Deprecated alias for directory; when supplied it takes precedence'
+    description: 'Deprecated alias for directory; when supplied it takes precedence and satisfies the path requirement'
     required: false
   commit:
     description: 'Optional full Git commit SHA; requires directory to be the checkout root'
@@ -84,6 +83,11 @@ runs:
       run: |
         directory="$RO_DIRECTORY"
         if [ -n "$RO_REPOSITORY" ]; then directory="$RO_REPOSITORY"; fi
+        if [ -z "$directory" ]; then
+          echo "RiskOutpost requires a project directory; set directory to . for the workspace root" >&2
+          printf 'status=UNKNOWN\nexit_code=2\n' >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
         report_dir="$(mktemp -d "$RUNNER_TEMP/riskoutpost.XXXXXXXX")"
         export RO_REPORT="$report_dir/report.json"
         cmd=(python -m riskoutpost.cli check "$directory" --ecosystem "$RO_ECOSYSTEM" --json)
