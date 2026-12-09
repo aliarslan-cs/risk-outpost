@@ -8,6 +8,7 @@ import sys
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -16,7 +17,7 @@ from crewai.llms.base_llm import BaseLLM
 from pydantic import PrivateAttr
 from streamlit.testing.v1 import AppTest
 
-from riskoutpost import cli
+from riskoutpost import cli, triage_console
 from riskoutpost.analysis.requirements_resolution import RequirementsResult
 from riskoutpost.console_scan import ScanJob
 from riskoutpost.domain.ci import CIDecision
@@ -33,6 +34,25 @@ from riskoutpost.remediation import RemediationAssessment, RemediationProposal
 from riskoutpost.review_apply import ReviewApplyError, _apply, apply_with_crew, prepare_change
 from riskoutpost.triage import TriageFinding, TriageResult
 from riskoutpost.triage_console import _group_findings, _highest_proposal, _source_freshness
+
+
+@pytest.mark.parametrize(("platform", "flags"), [("win32", 0x08000000), ("linux", 0)])
+def test_folder_picker_uses_platform_creation_flags(
+    monkeypatch: pytest.MonkeyPatch, platform: str, flags: int
+) -> None:
+    calls: list[dict[str, Any]] = []
+
+    def run(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(kwargs)
+        return subprocess.CompletedProcess(args, 0, stdout="chosen folder\n", stderr="")
+
+    monkeypatch.setattr(
+        triage_console, "sys", SimpleNamespace(platform=platform, executable=sys.executable)
+    )
+    monkeypatch.setattr(triage_console.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    monkeypatch.setattr(triage_console.subprocess, "run", run)
+    assert triage_console._choose_folder() == "chosen folder"
+    assert calls[0]["creationflags"] == flags
 
 
 def _proposal(owner: str = "requirements.txt") -> RemediationProposal:

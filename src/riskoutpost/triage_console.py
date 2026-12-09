@@ -592,6 +592,10 @@ def _choose_folder() -> str | None:
     )
     env = os.environ.copy()
     env["PYTHONUTF8"] = "1"
+    if sys.platform == "win32":
+        creationflags = subprocess.CREATE_NO_WINDOW
+    else:
+        creationflags = 0
     result = subprocess.run(
         [sys.executable, "-c", script],
         capture_output=True,
@@ -600,7 +604,7 @@ def _choose_folder() -> str | None:
         errors="replace",
         env=env,
         check=False,
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        creationflags=creationflags,
     )
     if result.returncode:
         raise RuntimeError(f"Folder picker failed: {result.stderr.strip()}")
